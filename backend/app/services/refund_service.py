@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.merchant import Merchant
 from app.models.payment_transaction import PaymentTransaction
 from app.models.refund import Refund
 from app.models.merchant_recovery import MerchantRecovery
@@ -68,6 +69,20 @@ def _get_settlement_position(
         409,
     )
 
+def _lock_merchant(db: Session, merchant_id: int) -> Merchant:
+    merchant = db.execute(
+        select(Merchant)
+        .where(Merchant.merchant_id == merchant_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if merchant is None:
+        raise RefundServiceError("Merchant not found", 404)
+
+    if merchant.status != "ACTIVE":
+        raise RefundServiceError("Merchant is not active", 403)
+
+    return merchant
 
 def _create_recovery_if_required(
     db: Session,
@@ -166,6 +181,17 @@ def create_refund(
         )
 
     try:
+        initial_payment = db.execute(
+            select(PaymentTransaction).where(
+                PaymentTransaction.transaction_id == transaction_id
+            )
+        ).scalar_one_or_none()
+
+        if initial_payment is None:
+            raise RefundServiceError("Payment not found", 404)
+
+        _lock_merchant(db, initial_payment.merchant_id)
+
         payment = db.execute(
             select(PaymentTransaction)
             .where(PaymentTransaction.transaction_id == transaction_id)
@@ -303,8 +329,18 @@ def confirm_refund(
         if refund_reference is None:
             raise RefundServiceError("Refund not found", 404)
 
-        # Lock the original payment first to serialize all refunds
-        # and refund confirmations for the same payment.
+        initial_payment = db.execute(
+            select(PaymentTransaction).where(
+                PaymentTransaction.transaction_id
+                == refund_reference.transaction_id
+            )
+        ).scalar_one_or_none()
+
+        if initial_payment is None:
+            raise RefundServiceError("Original payment not found", 404)
+
+        _lock_merchant(db, initial_payment.merchant_id)
+
         payment = db.execute(
             select(PaymentTransaction)
             .where(
