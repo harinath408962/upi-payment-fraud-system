@@ -14,3 +14,7 @@ from app.models.settlement_item import SettlementItem
 
 from app.models.reconciliation_run import ReconciliationRun
 from app.models.reconciliation_exception import ReconciliationException
+
+from app.models.refund import Refund
+from app.models.merchant_recovery import MerchantRecovery
+from app.models.settlement_recovery_allocation import SettlementRecoveryAllocation

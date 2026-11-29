@@ -12,13 +12,19 @@ from app.models.payment_transaction import PaymentTransaction
 from app.models.ledger_transaction import LedgerTransaction
 from app.models.settlement import Settlement
 from app.models.settlement_item import SettlementItem
+from app.models.refund import Refund
+from app.models.merchant_recovery import MerchantRecovery
+from app.models.settlement_recovery_allocation import (
+    SettlementRecoveryAllocation,
+)
 
 from app.services.settlement_posting_service import (
     post_successful_settlement,
 )
 
-
 MAX_AMOUNT = Decimal("9999999999.99")
+ZERO = Decimal("0.00")
+ACTIVE_REFUND_STATUSES = {"REQUESTED", "PROCESSING"}
 
 
 class SettlementServiceError(Exception):
@@ -28,11 +34,55 @@ class SettlementServiceError(Exception):
         super().__init__(message)
 
 
+def _lock_merchant(db: Session, merchant_id: int) -> Merchant:
+    merchant = db.execute(
+        select(Merchant)
+        .where(Merchant.merchant_id == merchant_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if merchant is None:
+        raise SettlementServiceError("Merchant not found", 404)
+
+    if merchant.status != "ACTIVE":
+        raise SettlementServiceError("Merchant is not active", 403)
+
+    return merchant
+
+
+def _successful_refund_total(
+    db: Session,
+    transaction_id: int,
+) -> Decimal:
+    refunds = db.execute(
+        select(Refund.amount).where(
+            Refund.transaction_id == transaction_id,
+            Refund.refund_status == "SUCCESS",
+        )
+    ).scalars().all()
+
+    return sum((Decimal(amount) for amount in refunds), ZERO)
+
+
+def _has_active_refund(
+    db: Session,
+    transaction_id: int,
+) -> bool:
+    active_refund = db.execute(
+        select(Refund.refund_id).where(
+            Refund.transaction_id == transaction_id,
+            Refund.refund_status.in_(ACTIVE_REFUND_STATUSES),
+        ).limit(1)
+    ).scalar_one_or_none()
+
+    return active_refund is not None
+
+
 def _validate_settlement_items(
     db: Session,
     settlement: Settlement,
 ) -> None:
-    """Validate all payments allocated to a settlement before payout."""
+    """Validate payment allocations and recovery deductions before payout."""
 
     rows = db.execute(
         select(SettlementItem, PaymentTransaction)
@@ -52,7 +102,7 @@ def _validate_settlement_items(
             409,
         )
 
-    allocated_total = Decimal("0.00")
+    allocated_total = ZERO
 
     for item, payment in rows:
         if payment.merchant_id != settlement.merchant_id:
@@ -67,16 +117,27 @@ def _validate_settlement_items(
                 409,
             )
 
+        if _has_active_refund(db, payment.transaction_id):
+            raise SettlementServiceError(
+                "Settlement contains a payment with a pending refund",
+                409,
+            )
+
+        successful_refunds = _successful_refund_total(
+            db,
+            payment.transaction_id,
+        )
+        expected_allocation = Decimal(payment.amount) - successful_refunds
         allocated_amount = Decimal(item.allocated_amount)
-        payment_amount = Decimal(payment.amount)
 
         if (
             not allocated_amount.is_finite()
-            or allocated_amount <= Decimal("0.00")
-            or allocated_amount != payment_amount
+            or allocated_amount <= ZERO
+            or allocated_amount != expected_allocation
         ):
             raise SettlementServiceError(
-                "Settlement item allocation does not match payment amount",
+                "Settlement item allocation does not match the "
+                "payment amount after successful refunds",
                 409,
             )
 
@@ -96,6 +157,50 @@ def _validate_settlement_items(
                 409,
             )
 
+    allocation_rows = db.execute(
+        select(
+            SettlementRecoveryAllocation,
+            MerchantRecovery,
+        )
+        .join(
+            MerchantRecovery,
+            MerchantRecovery.recovery_id
+            == SettlementRecoveryAllocation.recovery_id,
+        )
+        .where(
+            SettlementRecoveryAllocation.settlement_id
+            == settlement.settlement_id
+        )
+        .with_for_update()
+    ).all()
+
+    recovery_total = ZERO
+
+    for allocation, recovery in allocation_rows:
+        allocated_recovery = Decimal(allocation.allocated_amount)
+        outstanding = (
+            Decimal(recovery.recovery_amount)
+            - Decimal(recovery.recovered_amount)
+        )
+
+        if recovery.merchant_id != settlement.merchant_id:
+            raise SettlementServiceError(
+                "Settlement contains a recovery from another merchant",
+                409,
+            )
+
+        if (
+            not allocated_recovery.is_finite()
+            or allocated_recovery <= ZERO
+            or allocated_recovery > outstanding
+        ):
+            raise SettlementServiceError(
+                "Settlement recovery allocation is invalid",
+                409,
+            )
+
+        recovery_total += allocated_recovery
+
     gross_amount = Decimal(settlement.gross_amount)
     adjustment_amount = Decimal(settlement.adjustment_amount)
     net_amount = Decimal(settlement.net_amount)
@@ -105,8 +210,9 @@ def _validate_settlement_items(
         or not adjustment_amount.is_finite()
         or not net_amount.is_finite()
         or allocated_total != gross_amount
+        or adjustment_amount != -recovery_total
         or gross_amount + adjustment_amount != net_amount
-        or net_amount <= Decimal("0.00")
+        or net_amount <= ZERO
         or net_amount > MAX_AMOUNT
     ):
         raise SettlementServiceError(
@@ -115,37 +221,62 @@ def _validate_settlement_items(
         )
 
 
+def _get_available_recoveries(
+    db: Session,
+    merchant_id: int,
+) -> list[MerchantRecovery]:
+    """
+    Return outstanding recoveries not already reserved by an unfinished
+    settlement. Settled allocations may be followed by another allocation
+    for the remaining outstanding amount.
+    """
+
+    reserved_in_another_batch = exists(
+        select(SettlementRecoveryAllocation.allocation_id)
+        .join(
+            Settlement,
+            Settlement.settlement_id
+            == SettlementRecoveryAllocation.settlement_id,
+        )
+        .where(
+            SettlementRecoveryAllocation.recovery_id
+            == MerchantRecovery.recovery_id,
+            Settlement.settlement_status.in_(
+                {"CREATED", "PROCESSING", "FAILED"}
+            ),
+        )
+    )
+
+    return db.execute(
+        select(MerchantRecovery)
+        .where(
+            MerchantRecovery.merchant_id == merchant_id,
+            MerchantRecovery.recovery_status.in_(
+                {"OPEN", "PARTIALLY_RECOVERED"}
+            ),
+            ~reserved_in_another_batch,
+        )
+        .order_by(MerchantRecovery.recovery_id)
+        .with_for_update()
+    ).scalars().all()
+
+
 def create_settlement_batch(
     db: Session,
     merchant_id: int,
 ) -> Settlement:
     """
-    Create one settlement batch containing all eligible payments.
+    Create one settlement batch containing eligible successful payments.
 
-    Eligible payments must:
-    - Belong to the requested merchant.
-    - Have SUCCESS status.
-    - Have a PAYMENT ledger posting.
-    - Not already belong to another settlement.
-
-    The database transaction is committed by this service.
+    Successful pre-settlement refunds reduce payment allocations.
+    Pending refunds temporarily exclude their payment from this batch.
+    Outstanding post-settlement refunds reduce the future payout through
+    recovery allocations.
     """
 
     try:
-        merchant = db.execute(
-            select(Merchant).where(
-                Merchant.merchant_id == merchant_id
-            )
-        ).scalar_one_or_none()
-
-        if merchant is None:
-            raise SettlementServiceError("Merchant not found", 404)
-
-        if merchant.status != "ACTIVE":
-            raise SettlementServiceError(
-                "Merchant is not active",
-                403,
-            )
+        # Merchant lock serializes settlement creation with refund operations.
+        _lock_merchant(db, merchant_id)
 
         has_payment_posting = exists(
             select(LedgerTransaction.ledger_transaction_id).where(
@@ -175,31 +306,100 @@ def create_settlement_batch(
             .with_for_update()
         ).scalars().all()
 
-        if not eligible_payments:
+        payment_allocations = []
+
+        for payment in eligible_payments:
+            # A payment with an unresolved refund must wait until that
+            # refund is confirmed or failed.
+            if _has_active_refund(db, payment.transaction_id):
+                continue
+
+            successful_refunds = _successful_refund_total(
+                db,
+                payment.transaction_id,
+            )
+
+            allocation_amount = Decimal(payment.amount) - successful_refunds
+
+            if allocation_amount < ZERO:
+                raise SettlementServiceError(
+                    "Successful refunds exceed the original payment amount",
+                    409,
+                )
+
+            if allocation_amount > ZERO:
+                payment_allocations.append(
+                    (payment, allocation_amount)
+                )
+
+        if not payment_allocations:
             raise SettlementServiceError(
-                "No eligible successful payments available for settlement",
+                "No eligible successful payment amounts available "
+                "for settlement",
                 409,
             )
 
         gross_amount = sum(
-            (
-                Decimal(payment.amount)
-                for payment in eligible_payments
-            ),
-            Decimal("0.00"),
+            (amount for _, amount in payment_allocations),
+            ZERO,
         )
-
-        adjustment_amount = Decimal("0.00")
-        net_amount = gross_amount + adjustment_amount
 
         if (
             not gross_amount.is_finite()
-            or gross_amount <= Decimal("0.00")
+            or gross_amount <= ZERO
             or gross_amount > MAX_AMOUNT
-            or net_amount > MAX_AMOUNT
         ):
             raise SettlementServiceError(
                 "Settlement amount is outside the supported range",
+                422,
+            )
+
+        # Reserve outstanding recoveries against this settlement.
+        recoveries = _get_available_recoveries(db, merchant_id)
+
+        remaining_gross = gross_amount
+        recovery_allocations = []
+
+        for recovery in recoveries:
+            outstanding = (
+                Decimal(recovery.recovery_amount)
+                - Decimal(recovery.recovered_amount)
+            )
+
+            if outstanding <= ZERO:
+                continue
+
+            amount_to_allocate = min(outstanding, remaining_gross)
+
+            if amount_to_allocate > ZERO:
+                recovery_allocations.append(
+                    (recovery, amount_to_allocate)
+                )
+                remaining_gross -= amount_to_allocate
+
+            if remaining_gross == ZERO:
+                break
+
+        total_recovery = sum(
+            (amount for _, amount in recovery_allocations),
+            ZERO,
+        )
+
+        adjustment_amount = -total_recovery
+        net_amount = gross_amount + adjustment_amount
+
+        # Do not create a zero-payout batch. Leave payments unallocated
+        # and recoveries outstanding for a future batch.
+        if net_amount <= ZERO:
+            raise SettlementServiceError(
+                "Outstanding merchant recoveries currently absorb "
+                "the entire eligible settlement amount",
+                409,
+            )
+
+        if net_amount > MAX_AMOUNT:
+            raise SettlementServiceError(
+                "Net settlement amount is outside the supported range",
                 422,
             )
 
@@ -219,12 +419,24 @@ def create_settlement_batch(
             SettlementItem(
                 settlement_id=settlement.settlement_id,
                 transaction_id=payment.transaction_id,
-                allocated_amount=Decimal(payment.amount),
+                allocated_amount=amount,
             )
-            for payment in eligible_payments
+            for payment, amount in payment_allocations
         ]
 
         db.add_all(settlement_items)
+
+        recovery_records = [
+            SettlementRecoveryAllocation(
+                settlement_id=settlement.settlement_id,
+                recovery_id=recovery.recovery_id,
+                allocated_amount=amount,
+            )
+            for recovery, amount in recovery_allocations
+        ]
+
+        db.add_all(recovery_records)
+
         db.commit()
         db.refresh(settlement)
 
@@ -239,7 +451,8 @@ def create_settlement_batch(
 
         if "uq_settlement_item_transaction" in str(exc.orig):
             raise SettlementServiceError(
-                "One or more payments have already been allocated to a settlement",
+                "One or more payments have already been allocated "
+                "to a settlement",
                 409,
             ) from exc
 
@@ -254,15 +467,20 @@ def start_settlement_processing(
     db: Session,
     settlement_id: int,
 ) -> Settlement:
-    """
-    Start a payout or retry a previously failed payout.
-
-    Allowed transitions:
-    CREATED -> PROCESSING
-    FAILED -> PROCESSING
-    """
+    """Start a payout or retry a previously failed payout."""
 
     try:
+        initial = db.execute(
+            select(Settlement).where(
+                Settlement.settlement_id == settlement_id
+            )
+        ).scalar_one_or_none()
+
+        if initial is None:
+            raise SettlementServiceError("Settlement not found", 404)
+
+        _lock_merchant(db, initial.merchant_id)
+
         settlement = db.execute(
             select(Settlement)
             .where(Settlement.settlement_id == settlement_id)
@@ -270,10 +488,7 @@ def start_settlement_processing(
         ).scalar_one_or_none()
 
         if settlement is None:
-            raise SettlementServiceError(
-                "Settlement not found",
-                404,
-            )
+            raise SettlementServiceError("Settlement not found", 404)
 
         if settlement.settlement_status not in {"CREATED", "FAILED"}:
             raise SettlementServiceError(
@@ -298,6 +513,52 @@ def start_settlement_processing(
         raise
 
 
+def _finalize_recovery_allocations(
+    db: Session,
+    settlement: Settlement,
+) -> None:
+    """Apply recovery amounts only after the payout succeeds."""
+
+    allocations = db.execute(
+        select(
+            SettlementRecoveryAllocation,
+            MerchantRecovery,
+        )
+        .join(
+            MerchantRecovery,
+            MerchantRecovery.recovery_id
+            == SettlementRecoveryAllocation.recovery_id,
+        )
+        .where(
+            SettlementRecoveryAllocation.settlement_id
+            == settlement.settlement_id
+        )
+        .with_for_update()
+    ).all()
+
+    for allocation, recovery in allocations:
+        amount = Decimal(allocation.allocated_amount)
+        outstanding = (
+            Decimal(recovery.recovery_amount)
+            - Decimal(recovery.recovered_amount)
+        )
+
+        if amount <= ZERO or amount > outstanding:
+            raise SettlementServiceError(
+                "Recovery allocation exceeds the outstanding recovery",
+                409,
+            )
+
+        recovery.recovered_amount = (
+            Decimal(recovery.recovered_amount) + amount
+        )
+
+        if recovery.recovered_amount == recovery.recovery_amount:
+            recovery.recovery_status = "RECOVERED"
+        else:
+            recovery.recovery_status = "PARTIALLY_RECOVERED"
+
+
 def confirm_settlement(
     db: Session,
     settlement_id: int,
@@ -307,12 +568,12 @@ def confirm_settlement(
     Confirm the simulated payout result.
 
     SUCCESS:
-        Validate items, mark SETTLED and post the settlement
-        ledger transaction atomically.
+        Validate allocations, post the settlement ledger transaction,
+        and finalize recovery allocations atomically.
 
     FAILED:
-        Mark FAILED without creating a settlement ledger posting.
-        The same batch can subsequently be retried.
+        Mark FAILED without posting ledger entries or collecting
+        recoveries. The same batch can be retried.
     """
 
     if outcome not in {"SUCCESS", "FAILED"}:
@@ -322,6 +583,17 @@ def confirm_settlement(
         )
 
     try:
+        initial = db.execute(
+            select(Settlement).where(
+                Settlement.settlement_id == settlement_id
+            )
+        ).scalar_one_or_none()
+
+        if initial is None:
+            raise SettlementServiceError("Settlement not found", 404)
+
+        _lock_merchant(db, initial.merchant_id)
+
         settlement = db.execute(
             select(Settlement)
             .where(Settlement.settlement_id == settlement_id)
@@ -329,10 +601,7 @@ def confirm_settlement(
         ).scalar_one_or_none()
 
         if settlement is None:
-            raise SettlementServiceError(
-                "Settlement not found",
-                404,
-            )
+            raise SettlementServiceError("Settlement not found", 404)
 
         if settlement.settlement_status != "PROCESSING":
             raise SettlementServiceError(
@@ -347,12 +616,15 @@ def confirm_settlement(
         else:
             _validate_settlement_items(db, settlement)
 
+            # Update status before ledger posting.
             settlement.settlement_status = "SETTLED"
             settlement.settled_at = (
                 datetime.now(timezone.utc).replace(tzinfo=None)
             )
 
+            # Both operations remain in the same SQL transaction.
             post_successful_settlement(db, settlement)
+            _finalize_recovery_allocations(db, settlement)
 
         db.commit()
         db.refresh(settlement)
