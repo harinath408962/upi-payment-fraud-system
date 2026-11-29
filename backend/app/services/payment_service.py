@@ -16,6 +16,8 @@ from app.models.customer import Customer
 from app.models.payment_method import PaymentMethod
 from app.models.payment_transaction import PaymentTransaction
 
+from app.services.ledger_posting_service import post_successful_payment
+
 
 class PaymentServiceError(Exception):
     def __init__(self, message: str, status_code: int):
@@ -246,7 +248,15 @@ def update_payment_status(
     payment.transaction_status = new_status
     payment.updated_at = func.now()
 
-    db.commit()
+    try:
+        if new_status == "SUCCESS":
+            post_successful_payment(db, payment)
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(payment)
 
     return payment
