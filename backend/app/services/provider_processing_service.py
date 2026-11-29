@@ -10,6 +10,7 @@ from app.models.retry_attempt import RetryAttempt
 
 from app.services.provider_simulator import simulate_provider_response
 from app.services.payment_service import PaymentServiceError
+from app.services.ledger_posting_service import post_successful_payment
 
 
 ALLOWED_PAYMENT_TRANSITIONS = {
@@ -65,7 +66,6 @@ def process_provider_payment(
                 409
             )
 
-        # Move the payment into PENDING before processing the outcome.
         transition_payment(payment, "PENDING")
 
         previous_attempt_count = db.execute(
@@ -95,7 +95,6 @@ def process_provider_payment(
 
         provider_result = simulate_provider_response(outcome)
 
-        # TIMEOUT means no provider acknowledgement was received.
         provider_response = (
             None if outcome == "TIMEOUT"
             else provider_result
@@ -116,11 +115,9 @@ def process_provider_payment(
 
         db.add(attempt)
 
-        # Apply the final state transition when the provider responds.
         if outcome in {"SUCCESS", "FAILED"}:
             transition_payment(payment, outcome)
 
-        # TIMEOUT and PENDING remain in the PENDING state.
         if retry_record is not None:
             if outcome == "SUCCESS":
                 retry_record.retry_status = "COMPLETED"
@@ -128,7 +125,9 @@ def process_provider_payment(
             elif outcome == "FAILED":
                 retry_record.retry_status = "FAILED"
 
-            # TIMEOUT and PENDING remain REQUESTED.
+        # Ledger posting is part of this same database transaction.
+        if outcome == "SUCCESS":
+            post_successful_payment(db, payment)
 
         db.commit()
         db.refresh(payment)
@@ -169,7 +168,6 @@ def confirm_provider_payment(
                 409
             )
 
-        # Retrieve the latest provider attempt.
         attempt = db.execute(
             select(PaymentAttempt)
             .where(PaymentAttempt.transaction_id == transaction_id)
@@ -185,7 +183,6 @@ def confirm_provider_payment(
 
         confirmation = simulate_provider_response(outcome)
 
-        # Preserve the original provider reference when available.
         if attempt.provider_reference is None:
             attempt.provider_reference = confirmation["provider_reference"]
 
@@ -196,7 +193,6 @@ def confirm_provider_payment(
 
         transition_payment(payment, outcome)
 
-        # Complete the outstanding retry, if this was a retry.
         retry_record = db.execute(
             select(RetryAttempt)
             .where(
@@ -211,6 +207,10 @@ def confirm_provider_payment(
             retry_record.retry_status = (
                 "COMPLETED" if outcome == "SUCCESS" else "FAILED"
             )
+
+        # Ledger posting is part of this same database transaction.
+        if outcome == "SUCCESS":
+            post_successful_payment(db, payment)
 
         db.commit()
         db.refresh(payment)
