@@ -23,4 +23,4 @@ def test_test_database_has_all_schema_tables(db_session):
         """)
     ).scalar_one()
 
-    assert table_count == 14
+    assert table_count == 17
