@@ -1,3 +1,4 @@
+
 from sqlalchemy import (
     BigInteger,
     Column,
@@ -19,6 +20,10 @@ class SettlementItem(Base):
             "settlement_id",
             "transaction_id",
             name="uq_settlement_transaction"
+        ),
+        UniqueConstraint(
+            "transaction_id",
+            name="uq_settlement_item_transaction"
         ),
     )
 
