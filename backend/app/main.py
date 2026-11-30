@@ -1,6 +1,10 @@
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
+from app.db.mongo import initialize_mongodb
 from app.api.routes.refunds import router as refunds_router
 from app.core.config import settings
 from app.api.routes.health import router as health_router
@@ -8,10 +12,27 @@ from app.api.routes.payments import router as payments_router
 from app.api.routes.settlements import router as settlements_router
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    resources = initialize_mongodb(settings)
+    app.state.mongo_resources = resources
+    app.state.mongo_client = resources.client
+    app.state.mongo_database = resources.database
+    app.state.provider_webhook_events_collection = (
+        resources.provider_webhook_events
+    )
+
+    try:
+        yield
+    finally:
+        resources.close()
+
+
 app = FastAPI(
     title=settings.APP_NAME,
     description="Simulated UPI Payment Gateway and Fraud Detection System",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 app.include_router(health_router)
