@@ -1,4 +1,3 @@
-
 from datetime import datetime, timezone
 
 from sqlalchemy import select, func
@@ -11,6 +10,7 @@ from app.models.retry_attempt import RetryAttempt
 from app.services.provider_simulator import simulate_provider_response
 from app.services.payment_service import PaymentServiceError
 from app.services.ledger_posting_service import post_successful_payment
+from app.services.outbox_service import create_outbox_event
 
 
 ALLOWED_PAYMENT_TRANSITIONS = {
@@ -129,6 +129,29 @@ def process_provider_payment(
         if outcome == "SUCCESS":
             post_successful_payment(db, payment)
 
+        event_type = (
+            "PAYMENT_SUCCEEDED"
+            if outcome == "SUCCESS"
+            else "PAYMENT_FAILED"
+            if outcome == "FAILED"
+            else "PAYMENT_PENDING"
+        )
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="PAYMENT",
+            aggregate_id=transaction_id,
+            transaction_id=transaction_id,
+            event_type=event_type,
+            payload={
+                "transaction_id": transaction_id,
+                "status": payment.transaction_status,
+                "provider_outcome": outcome,
+                "attempt_number": attempt_number,
+                "provider_reference": attempt.provider_reference,
+            },
+        )
+
         db.commit()
         db.refresh(payment)
 
@@ -211,6 +234,25 @@ def confirm_provider_payment(
         # Ledger posting is part of this same database transaction.
         if outcome == "SUCCESS":
             post_successful_payment(db, payment)
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="PAYMENT",
+            aggregate_id=transaction_id,
+            transaction_id=transaction_id,
+            event_type=(
+                "PAYMENT_SUCCEEDED"
+                if outcome == "SUCCESS"
+                else "PAYMENT_FAILED"
+            ),
+            payload={
+                "transaction_id": transaction_id,
+                "status": payment.transaction_status,
+                "provider_outcome": outcome,
+                "attempt_number": attempt.attempt_number,
+                "provider_reference": attempt.provider_reference,
+            },
+        )
 
         db.commit()
         db.refresh(payment)

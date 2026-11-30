@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.settlement import Settlement
 from app.models.reconciliation_run import ReconciliationRun
 from app.models.reconciliation_exception import ReconciliationException
+from app.services.outbox_service import create_outbox_event
 
 
 MAX_AMOUNT = Decimal("9999999999.99")
@@ -96,6 +97,20 @@ def reconcile_settlement(
         db.add(reconciliation)
         db.flush()
 
+        event_payload = {
+            "reconciliation_id": reconciliation.reconciliation_id,
+            "settlement_id": settlement.settlement_id,
+            "merchant_id": settlement.merchant_id,
+            "settlement_reference": settlement.settlement_reference,
+            "reconciliation_status": reconciliation_status,
+            "expected_amount": format(expected_amount, ".2f"),
+            "actual_amount": format(actual_amount, ".2f"),
+            "difference_amount": format(difference_amount, ".2f"),
+            "executed_at": reconciliation.executed_at.isoformat(
+                timespec="seconds"
+            ),
+        }
+
         if reconciliation_status == "MISMATCHED":
             exception = ReconciliationException(
                 reconciliation_id=reconciliation.reconciliation_id,
@@ -106,6 +121,31 @@ def reconcile_settlement(
             )
 
             db.add(exception)
+            db.flush()
+
+            event_payload.update(
+                {
+                    "exception_type": exception.exception_type,
+                    "discrepancy_amount": format(
+                        Decimal(exception.discrepancy_amount),
+                        ".2f",
+                    ),
+                    "resolution_status": exception.resolution_status,
+                    "exception_id": exception.exception_id,
+                }
+            )
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="RECONCILIATION",
+            aggregate_id=reconciliation.reconciliation_id,
+            event_type=(
+                "RECONCILIATION_MATCHED"
+                if reconciliation_status == "MATCHED"
+                else "RECONCILIATION_MISMATCHED"
+            ),
+            payload=event_payload,
+        )
 
         db.commit()
         db.refresh(reconciliation)

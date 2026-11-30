@@ -1,5 +1,7 @@
 
 from decimal import Decimal
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -10,12 +12,32 @@ from app.models.ledger_entry import LedgerEntry
 from app.models.merchant_recovery import MerchantRecovery
 
 from app.schemas import payment
+from app.services import refund_service
 from app.services.refund_service import (
     create_refund,
     confirm_refund,
     RefundServiceError,
 )
 from tests.conftest import db_session
+
+
+@pytest.fixture(autouse=True)
+def refund_service_mocks(monkeypatch):
+    outbox_event_mock = Mock()
+    monkeypatch.setattr(
+        refund_service,
+        "create_outbox_event",
+        outbox_event_mock,
+    )
+    monkeypatch.setattr(
+        refund_service,
+        "simulate_provider_refund_response",
+        lambda outcome: {
+            "provider_reference": f"provider-{outcome}-{uuid4().hex}",
+            "outcome": outcome,
+        },
+    )
+    return outbox_event_mock
 
 
 def get_refund_ledger_entries(db_session, refund_id):
@@ -498,3 +520,207 @@ def test_successful_settlement_finalizes_recovery(
 
     assert recovery.recovered_amount == Decimal("300.00")
     assert recovery.recovery_status == "RECOVERED"
+
+
+def _assert_refund_event(
+    event_call,
+    db_session,
+    refund,
+    event_type,
+    refund_status,
+):
+    assert event_call.kwargs["db"] is db_session
+    assert event_call.kwargs["aggregate_type"] == "REFUND"
+    assert event_call.kwargs["aggregate_id"] == refund.refund_id
+    assert event_call.kwargs["transaction_id"] == refund.transaction_id
+    assert event_call.kwargs["event_type"] == event_type
+    assert event_call.kwargs["payload"] == {
+        "refund_id": refund.refund_id,
+        "transaction_id": refund.transaction_id,
+        "amount": format(Decimal(refund.amount), ".2f"),
+        "refund_status": refund_status,
+        "provider_reference": refund.provider_reference,
+    }
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_event_types", "final_status"),
+    [
+        ("SUCCESS", ["REFUND_REQUESTED", "REFUND_SUCCEEDED"], "SUCCESS"),
+        ("FAILED", ["REFUND_REQUESTED", "REFUND_FAILED"], "FAILED"),
+        ("PENDING", ["REFUND_REQUESTED"], "PROCESSING"),
+        ("TIMEOUT", ["REFUND_REQUESTED"], "PROCESSING"),
+    ],
+)
+def test_create_refund_emits_request_and_terminal_events(
+    db_session,
+    payment_factory,
+    refund_service_mocks,
+    outcome,
+    expected_event_types,
+    final_status,
+):
+    payment = payment_factory["create_payment"]()
+
+    refund = create_refund(
+        db_session,
+        payment.transaction_id,
+        Decimal("300.00"),
+        f"outbox-create-{outcome.lower()}",
+        outcome,
+    )
+
+    outbox_event_mock = refund_service_mocks
+    assert [
+        call.kwargs["event_type"]
+        for call in outbox_event_mock.call_args_list
+    ] == expected_event_types
+    _assert_refund_event(
+        outbox_event_mock.call_args_list[0],
+        db_session,
+        refund,
+        "REFUND_REQUESTED",
+        "PROCESSING",
+    )
+
+    if outcome in {"SUCCESS", "FAILED"}:
+        _assert_refund_event(
+            outbox_event_mock.call_args_list[1],
+            db_session,
+            refund,
+            expected_event_types[1],
+            final_status,
+        )
+
+    assert refund.refund_status == final_status
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_event_type"),
+    [
+        ("SUCCESS", "REFUND_SUCCEEDED"),
+        ("FAILED", "REFUND_FAILED"),
+    ],
+)
+def test_confirm_refund_emits_one_terminal_event(
+    db_session,
+    payment_factory,
+    refund_service_mocks,
+    outcome,
+    expected_event_type,
+):
+    payment = payment_factory["create_payment"]()
+    refund = create_refund(
+        db_session,
+        payment.transaction_id,
+        Decimal("300.00"),
+        f"outbox-confirm-{outcome.lower()}",
+        "PENDING",
+    )
+    refund_service_mocks.reset_mock()
+
+    confirmed_refund = confirm_refund(
+        db_session,
+        refund.refund_id,
+        outcome,
+    )
+
+    refund_service_mocks.assert_called_once()
+    _assert_refund_event(
+        refund_service_mocks.call_args,
+        db_session,
+        confirmed_refund,
+        expected_event_type,
+        outcome,
+    )
+
+
+def test_idempotent_refund_replay_does_not_create_another_event(
+    db_session,
+    payment_factory,
+    refund_service_mocks,
+):
+    payment = payment_factory["create_payment"]()
+    request = {
+        "db": db_session,
+        "transaction_id": payment.transaction_id,
+        "amount": Decimal("300.00"),
+        "idempotency_key": "outbox-idempotent-replay",
+        "outcome": "PENDING",
+    }
+
+    first_refund = create_refund(**request)
+    replayed_refund = create_refund(**request)
+
+    assert replayed_refund.refund_id == first_refund.refund_id
+    refund_service_mocks.assert_called_once()
+    _assert_refund_event(
+        refund_service_mocks.call_args,
+        db_session,
+        first_refund,
+        "REFUND_REQUESTED",
+        "PROCESSING",
+    )
+
+
+def test_create_refund_outbox_failure_rolls_back(
+    db_session,
+    payment_factory,
+    refund_service_mocks,
+    monkeypatch,
+):
+    payment = payment_factory["create_payment"]()
+    db_session.commit()
+    rollback = Mock(wraps=db_session.rollback)
+    monkeypatch.setattr(db_session, "rollback", rollback)
+    refund_service_mocks.side_effect = RuntimeError("outbox failure")
+
+    with pytest.raises(RuntimeError, match="outbox failure"):
+        create_refund(
+            db_session,
+            payment.transaction_id,
+            Decimal("300.00"),
+            "outbox-create-rollback",
+            "PENDING",
+        )
+
+    refund_service_mocks.assert_called_once()
+    rollback.assert_called_once()
+    assert db_session.query(Refund).filter_by(
+        transaction_id=payment.transaction_id,
+        idempotency_key="outbox-create-rollback",
+    ).one_or_none() is None
+
+
+def test_confirm_refund_outbox_failure_rolls_back(
+    db_session,
+    payment_factory,
+    refund_service_mocks,
+    monkeypatch,
+):
+    payment = payment_factory["create_payment"]()
+    refund = create_refund(
+        db_session,
+        payment.transaction_id,
+        Decimal("300.00"),
+        "outbox-confirm-rollback",
+        "PENDING",
+    )
+    db_session.commit()
+    refund_service_mocks.reset_mock()
+    rollback = Mock(wraps=db_session.rollback)
+    monkeypatch.setattr(db_session, "rollback", rollback)
+    refund_service_mocks.side_effect = RuntimeError("outbox failure")
+
+    with pytest.raises(RuntimeError, match="outbox failure"):
+        confirm_refund(
+            db_session,
+            refund.refund_id,
+            "FAILED",
+        )
+
+    refund_service_mocks.assert_called_once()
+    rollback.assert_called_once()
+    db_session.expire_all()
+    persisted_refund = db_session.get(Refund, refund.refund_id)
+    assert persisted_refund.refund_status == "PROCESSING"

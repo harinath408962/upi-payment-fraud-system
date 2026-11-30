@@ -19,6 +19,7 @@ from app.services.refund_provider_simulator import (
 from app.services.refund_posting_service import (
     post_successful_refund,
 )
+from app.services.outbox_service import create_outbox_event
 
 
 MAX_AMOUNT = Decimal("9999999999.99")
@@ -35,6 +36,19 @@ class RefundServiceError(Exception):
 
 def _utc_now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _refund_event_payload(
+    refund: Refund,
+    refund_status: str,
+) -> dict[str, int | str | None]:
+    return {
+        "refund_id": refund.refund_id,
+        "transaction_id": refund.transaction_id,
+        "amount": format(Decimal(refund.amount), ".2f"),
+        "refund_status": refund_status,
+        "provider_reference": refund.provider_reference,
+    }
 
 
 def _get_settlement_position(
@@ -287,6 +301,35 @@ def create_refund(
             refund.refund_status = "FAILED"
             refund.completed_at = _utc_now()
 
+        create_outbox_event(
+            db=db,
+            aggregate_type="REFUND",
+            aggregate_id=refund.refund_id,
+            transaction_id=refund.transaction_id,
+            event_type="REFUND_REQUESTED",
+            payload=_refund_event_payload(refund, "PROCESSING"),
+        )
+
+        if outcome == "SUCCESS":
+            terminal_event_type = "REFUND_SUCCEEDED"
+        elif outcome == "FAILED":
+            terminal_event_type = "REFUND_FAILED"
+        else:
+            terminal_event_type = None
+
+        if terminal_event_type is not None:
+            create_outbox_event(
+                db=db,
+                aggregate_type="REFUND",
+                aggregate_id=refund.refund_id,
+                transaction_id=refund.transaction_id,
+                event_type=terminal_event_type,
+                payload=_refund_event_payload(
+                    refund,
+                    refund.refund_status,
+                ),
+            )
+
         db.commit()
         db.refresh(refund)
 
@@ -391,6 +434,22 @@ def confirm_refund(
                 payment,
                 settlement_position,
             )
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="REFUND",
+            aggregate_id=refund.refund_id,
+            transaction_id=refund.transaction_id,
+            event_type=(
+                "REFUND_SUCCEEDED"
+                if outcome == "SUCCESS"
+                else "REFUND_FAILED"
+            ),
+            payload=_refund_event_payload(
+                refund,
+                refund.refund_status,
+            ),
+        )
 
         db.commit()
         db.refresh(refund)

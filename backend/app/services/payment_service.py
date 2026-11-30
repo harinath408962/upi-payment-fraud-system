@@ -3,7 +3,8 @@ from decimal import Decimal
 import hashlib
 import json
 
-
+from app import db
+from app.services.outbox_service import create_outbox_event
 from sqlalchemy.exc import IntegrityError
 
 from app.schemas.payment import PaymentCreate
@@ -176,10 +177,27 @@ def create_payment(
         currency=payment_data.currency,
         transaction_status="CREATED"
     )
-
     db.add(new_payment)
 
     try:
+        db.flush()
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="PAYMENT",
+            aggregate_id=new_payment.transaction_id,
+            transaction_id=new_payment.transaction_id,
+            event_type="PAYMENT_CREATED",
+            payload={
+                "transaction_id": new_payment.transaction_id,
+                "merchant_id": new_payment.merchant_id,
+                "customer_id": new_payment.customer_id,
+                "amount": str(new_payment.amount),
+                "currency": new_payment.currency,
+                "status": new_payment.transaction_status,
+            },
+        )
+
         db.commit()
         db.refresh(new_payment)
         return new_payment
