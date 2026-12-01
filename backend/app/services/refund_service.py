@@ -277,7 +277,10 @@ def create_refund(
         db.add(refund)
         db.flush()
 
-        provider_result = simulate_provider_refund_response(outcome)
+        provider_result = simulate_provider_refund_response(
+            outcome,
+            refund.refund_reference,
+        )
 
         refund.provider_reference = provider_result["provider_reference"]
 
@@ -351,6 +354,164 @@ def create_refund(
         raise
 
 
+def _confirm_refund_core(
+    db: Session,
+    refund_id: int,
+    outcome: str,
+    provider_response: dict,
+    *,
+    refund_reference: str | None = None,
+    allow_simulator_reference: bool = False,
+) -> Refund:
+    """Apply a confirmed provider result without owning the transaction."""
+    if outcome not in {"SUCCESS", "FAILED"}:
+        raise RefundServiceError(
+            "Refund confirmation must be SUCCESS or FAILED",
+            400,
+        )
+
+    if not isinstance(provider_response, dict):
+        raise RefundServiceError("Invalid provider refund response", 400)
+
+    if not allow_simulator_reference and (
+        not isinstance(refund_reference, str)
+        or not refund_reference.strip()
+    ):
+        raise RefundServiceError("Refund reference is required", 400)
+
+    provider_reference = provider_response.get("provider_reference")
+    if not isinstance(provider_reference, str) or not provider_reference.strip():
+        raise RefundServiceError("Provider refund reference is required", 400)
+
+    initial_refund = db.execute(
+        select(Refund).where(Refund.refund_id == refund_id)
+    ).scalar_one_or_none()
+
+    if initial_refund is None:
+        raise RefundServiceError("Refund not found", 404)
+
+    initial_refund_reference = initial_refund.refund_reference
+    initial_payment = db.execute(
+        select(PaymentTransaction).where(
+            PaymentTransaction.transaction_id == initial_refund.transaction_id
+        )
+    ).scalar_one_or_none()
+
+    if initial_payment is None:
+        raise RefundServiceError("Original payment not found", 404)
+
+    _lock_merchant(db, initial_payment.merchant_id)
+
+    payment = db.execute(
+        select(PaymentTransaction)
+        .where(
+            PaymentTransaction.transaction_id
+            == initial_refund.transaction_id
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if payment is None:
+        raise RefundServiceError("Original payment not found", 404)
+
+    refund = db.execute(
+        select(Refund)
+        .where(Refund.refund_id == refund_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if refund is None:
+        raise RefundServiceError("Refund not found", 404)
+
+    if (
+        refund.transaction_id != initial_refund.transaction_id
+        or refund.refund_reference != initial_refund_reference
+    ):
+        raise RefundServiceError(
+            "Refund reference changed during confirmation",
+            409,
+        )
+
+    response_refund_reference = provider_response.get("refund_reference")
+    if (
+        refund_reference is not None
+        and response_refund_reference is not None
+        and refund_reference != response_refund_reference
+    ):
+        raise RefundServiceError(
+            "Provider refund reference does not match the refund",
+            409,
+        )
+    expected_refund_reference = (
+        refund_reference
+        if refund_reference is not None
+        else response_refund_reference
+    )
+    if (
+        expected_refund_reference is not None
+        and refund.refund_reference != expected_refund_reference
+    ):
+        raise RefundServiceError(
+            "Provider refund reference does not match the refund",
+            409,
+        )
+
+    if refund.refund_status != "PROCESSING":
+        raise RefundServiceError(
+            f"Cannot confirm refund from status: {refund.refund_status}",
+            409,
+        )
+
+    settlement_position = _get_settlement_position(
+        db,
+        payment.transaction_id,
+    )
+
+    if refund.provider_reference is None:
+        refund.provider_reference = provider_reference
+    elif refund.provider_reference != provider_reference:
+        if not allow_simulator_reference:
+            raise RefundServiceError(
+                "Provider reference does not match the refund",
+                409,
+            )
+        provider_reference = refund.provider_reference
+
+    provider_result = dict(provider_response)
+    provider_result["provider_reference"] = provider_reference
+    refund.provider_response = provider_result
+
+    refund.refund_status = outcome
+    refund.completed_at = _utc_now()
+
+    if outcome == "SUCCESS":
+        _post_successful_refund(
+            db,
+            refund,
+            payment,
+            settlement_position,
+        )
+
+    create_outbox_event(
+        db=db,
+        aggregate_type="REFUND",
+        aggregate_id=refund.refund_id,
+        transaction_id=refund.transaction_id,
+        event_type=(
+            "REFUND_SUCCEEDED"
+            if outcome == "SUCCESS"
+            else "REFUND_FAILED"
+        ),
+        payload=_refund_event_payload(
+            refund,
+            refund.refund_status,
+        ),
+    )
+    db.flush()
+
+    return refund
+
+
 def confirm_refund(
     db: Session,
     refund_id: int,
@@ -366,91 +527,24 @@ def confirm_refund(
 
     try:
         refund_reference = db.execute(
-            select(Refund).where(Refund.refund_id == refund_id)
+            select(Refund.refund_reference).where(
+                Refund.refund_id == refund_id
+            )
         ).scalar_one_or_none()
-
         if refund_reference is None:
             raise RefundServiceError("Refund not found", 404)
 
-        initial_payment = db.execute(
-            select(PaymentTransaction).where(
-                PaymentTransaction.transaction_id
-                == refund_reference.transaction_id
-            )
-        ).scalar_one_or_none()
-
-        if initial_payment is None:
-            raise RefundServiceError("Original payment not found", 404)
-
-        _lock_merchant(db, initial_payment.merchant_id)
-
-        payment = db.execute(
-            select(PaymentTransaction)
-            .where(
-                PaymentTransaction.transaction_id
-                == refund_reference.transaction_id
-            )
-            .with_for_update()
-        ).scalar_one_or_none()
-
-        if payment is None:
-            raise RefundServiceError("Original payment not found", 404)
-
-        refund = db.execute(
-            select(Refund)
-            .where(Refund.refund_id == refund_id)
-            .with_for_update()
-        ).scalar_one_or_none()
-
-        if refund is None:
-            raise RefundServiceError("Refund not found", 404)
-
-        if refund.refund_status != "PROCESSING":
-            raise RefundServiceError(
-                f"Cannot confirm refund from status: {refund.refund_status}",
-                409,
-            )
-
-        settlement_position = _get_settlement_position(
+        provider_result = simulate_provider_refund_response(
+            outcome,
+            refund_reference,
+        )
+        refund = _confirm_refund_core(
             db,
-            payment.transaction_id,
+            refund_id,
+            outcome,
+            provider_result,
+            allow_simulator_reference=True,
         )
-
-        provider_result = simulate_provider_refund_response(outcome)
-
-        if refund.provider_reference is None:
-            refund.provider_reference = provider_result["provider_reference"]
-
-        provider_result["provider_reference"] = refund.provider_reference
-        refund.provider_response = provider_result
-
-        refund.refund_status = outcome
-        refund.completed_at = _utc_now()
-
-        if outcome == "SUCCESS":
-            _post_successful_refund(
-                db,
-                refund,
-                payment,
-                settlement_position,
-            )
-
-        create_outbox_event(
-            db=db,
-            aggregate_type="REFUND",
-            aggregate_id=refund.refund_id,
-            transaction_id=refund.transaction_id,
-            event_type=(
-                "REFUND_SUCCEEDED"
-                if outcome == "SUCCESS"
-                else "REFUND_FAILED"
-            ),
-            payload=_refund_event_payload(
-                refund,
-                refund.refund_status,
-            ),
-        )
-
         db.commit()
         db.refresh(refund)
 

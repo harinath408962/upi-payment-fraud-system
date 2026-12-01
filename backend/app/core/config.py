@@ -1,5 +1,5 @@
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +13,18 @@ class Settings(BaseSettings):
     MONGODB_ENABLED: bool = False
     MONGODB_URL: str | None = None
     MONGODB_DATABASE: str | None = None
+    PROVIDER_WEBHOOK_SECRET: str | None = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def validate_provider_webhook_secret(self):
+        if (
+            self.PROVIDER_WEBHOOK_SECRET is not None
+            and len(self.PROVIDER_WEBHOOK_SECRET) < 32
+        ):
+            raise ValueError(
+                "PROVIDER_WEBHOOK_SECRET must be at least 32 characters"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_mongodb_configuration(self):

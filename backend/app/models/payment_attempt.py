@@ -1,3 +1,4 @@
+from uuid import uuid4
 
 from sqlalchemy import (
     BigInteger,
@@ -11,6 +12,10 @@ from sqlalchemy import (
 )
 
 from app.db.session import Base
+
+
+def generate_attempt_reference() -> str:
+    return f"ATT-{uuid4().hex.upper()}"
 
 
 class PaymentAttempt(Base):
@@ -31,6 +36,13 @@ class PaymentAttempt(Base):
     attempt_number = Column(
         Integer,
         nullable=False
+    )
+
+    attempt_reference = Column(
+        String(100),
+        nullable=False,
+        unique=True,
+        default=generate_attempt_reference,
     )
 
     provider_reference = Column(
