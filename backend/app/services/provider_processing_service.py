@@ -4,11 +4,12 @@ from typing import Literal
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
-from app.models.payment_transaction import PaymentTransaction
+from app.models.outbox_event import OutboxEvent
 from app.models.payment_attempt import (
     PaymentAttempt,
     generate_attempt_reference,
 )
+from app.models.payment_transaction import PaymentTransaction
 from app.models.retry_attempt import RetryAttempt
 
 from app.services.provider_simulator import (
@@ -358,6 +359,38 @@ def _record_pending_provider_result(
 
     payment, attempt = _lock_current_attempt(db, attempt_reference)
     if payment.transaction_status in {"SUCCESS", "FAILED"}:
+        event_type = "PAYMENT_PROVIDER_RESULT_AFTER_TERMINAL"
+        # The payment lock serializes duplicate checks for this transaction.
+        existing_events = db.execute(
+            select(OutboxEvent).where(
+                OutboxEvent.transaction_id == payment.transaction_id,
+                OutboxEvent.event_type == event_type,
+            )
+        ).scalars().all()
+        duplicate = any(
+            isinstance(event.payload, dict)
+            and event.payload.get("attempt_reference")
+            == attempt.attempt_reference
+            and event.payload.get("provider_outcome") == outcome
+            and event.payload.get("provider_reference") == provider_reference
+            for event in existing_events
+        )
+        if not duplicate:
+            create_outbox_event(
+                db=db,
+                aggregate_type="PAYMENT",
+                aggregate_id=payment.transaction_id,
+                transaction_id=payment.transaction_id,
+                event_type=event_type,
+                payload={
+                    "transaction_id": payment.transaction_id,
+                    "attempt_reference": attempt.attempt_reference,
+                    "status": payment.transaction_status,
+                    "provider_outcome": outcome,
+                    "provider_reference": provider_reference,
+                    "provider_response": provider_response,
+                },
+            )
         db.commit()
         db.refresh(payment)
         return payment

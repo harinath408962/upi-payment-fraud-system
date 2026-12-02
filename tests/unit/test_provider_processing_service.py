@@ -33,6 +33,12 @@ def _first_result(value):
     return result
 
 
+def _all_result(values):
+    result = Mock()
+    result.scalars.return_value.all.return_value = values
+    return result
+
+
 def _attempt(reference=ATTEMPT_REFERENCE, provider_reference=None):
     return SimpleNamespace(
         transaction_id=TRANSACTION_ID,
@@ -102,6 +108,33 @@ def _confirmation_session(with_wrapper=False):
     db = Mock(spec=Session)
     db.execute.side_effect = execute_results
     return db, payment
+
+
+def _terminal_pending_session(payment_status):
+    payment = SimpleNamespace(
+        transaction_id=TRANSACTION_ID,
+        transaction_status=payment_status,
+    )
+    attempt = _attempt()
+    attempt.provider_reference = "terminal-provider-reference"
+    attempt.provider_response = {
+        "attempt_reference": ATTEMPT_REFERENCE,
+        "provider_reference": attempt.provider_reference,
+        "outcome": payment_status,
+        "message": f"Payment {payment_status.lower()}",
+    }
+    attempt.response_at = object()
+    db = Mock(spec=Session)
+    return db, payment, attempt
+
+
+def _prepare_terminal_pending_queries(db, payment, attempt, events):
+    db.execute.side_effect = [
+        _scalar_result(attempt),
+        _scalar_result(payment),
+        _first_result(attempt),
+        _all_result(events),
+    ]
 
 
 def _install_provider_mocks(monkeypatch, operation_order):
@@ -251,6 +284,217 @@ def test_processing_creates_one_appropriate_outbox_event(
         assert attempt.provider_response["attempt_reference"] == (
             ATTEMPT_REFERENCE
         )
+
+
+@pytest.mark.parametrize("payment_status", ["SUCCESS", "FAILED"])
+def test_terminal_payment_records_late_pending_observation_without_mutation(
+    monkeypatch,
+    payment_status,
+):
+    db, payment, attempt = _terminal_pending_session(payment_status)
+    original_reference = attempt.provider_reference
+    original_response = dict(attempt.provider_response)
+    original_response_at = attempt.response_at
+    provider_response = {
+        "attempt_reference": ATTEMPT_REFERENCE,
+        "provider_reference": "late-pending-reference",
+        "outcome": "PENDING",
+        "message": "Provider still processing",
+    }
+    operation_order = []
+    _, ledger_posting, outbox = _install_provider_mocks(
+        monkeypatch,
+        operation_order,
+    )
+    _prepare_terminal_pending_queries(db, payment, attempt, [])
+
+    result = provider_processing_service._record_pending_provider_result(
+        db,
+        ATTEMPT_REFERENCE,
+        "PENDING",
+        provider_response,
+    )
+
+    assert result is payment
+    assert payment.transaction_status == payment_status
+    assert attempt.provider_reference == original_reference
+    assert attempt.provider_response == original_response
+    assert attempt.response_at is original_response_at
+    outbox.assert_called_once()
+    assert outbox.call_args.kwargs["event_type"] == (
+        "PAYMENT_PROVIDER_RESULT_AFTER_TERMINAL"
+    )
+    assert outbox.call_args.kwargs["payload"] == {
+        "transaction_id": TRANSACTION_ID,
+        "attempt_reference": ATTEMPT_REFERENCE,
+        "status": payment_status,
+        "provider_outcome": "PENDING",
+        "provider_reference": "late-pending-reference",
+        "provider_response": provider_response,
+    }
+    ledger_posting.assert_not_called()
+    assert operation_order == ["outbox:PAYMENT_PROVIDER_RESULT_AFTER_TERMINAL"]
+    db.commit.assert_called_once()
+    db.refresh.assert_called_once_with(payment)
+    db.rollback.assert_not_called()
+
+
+def test_terminal_payment_records_late_timeout_observation(monkeypatch):
+    db, payment, attempt = _terminal_pending_session("SUCCESS")
+    _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
+    _prepare_terminal_pending_queries(db, payment, attempt, [])
+    provider_response = {
+        "attempt_reference": ATTEMPT_REFERENCE,
+        "provider_reference": None,
+        "outcome": "TIMEOUT",
+        "message": "Provider response timed out",
+    }
+
+    provider_processing_service._record_pending_provider_result(
+        db,
+        ATTEMPT_REFERENCE,
+        "TIMEOUT",
+        provider_response,
+    )
+
+    assert outbox.call_args.kwargs["payload"]["provider_outcome"] == "TIMEOUT"
+    assert outbox.call_args.kwargs["payload"]["provider_response"] == (
+        provider_response
+    )
+    ledger_posting.assert_not_called()
+
+
+def test_repeated_terminal_observation_is_idempotent(monkeypatch):
+    db, payment, attempt = _terminal_pending_session("SUCCESS")
+    events = []
+    _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
+
+    def create_event(**kwargs):
+        events.append(SimpleNamespace(payload=kwargs["payload"]))
+
+    outbox.side_effect = create_event
+    provider_response = {
+        "attempt_reference": ATTEMPT_REFERENCE,
+        "provider_reference": "late-pending-reference",
+        "outcome": "PENDING",
+        "message": "Provider still processing",
+    }
+    for _ in range(2):
+        _prepare_terminal_pending_queries(db, payment, attempt, events)
+        provider_processing_service._record_pending_provider_result(
+            db,
+            ATTEMPT_REFERENCE,
+            "PENDING",
+            provider_response,
+        )
+
+    assert len(events) == 1
+    outbox.assert_called_once()
+    assert db.commit.call_count == 2
+    assert payment.transaction_status == "SUCCESS"
+    assert attempt.provider_response["outcome"] == "SUCCESS"
+    ledger_posting.assert_not_called()
+
+
+def test_distinct_terminal_observations_create_distinct_events(monkeypatch):
+    db, payment, attempt = _terminal_pending_session("FAILED")
+    events = []
+    _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
+
+    def create_event(**kwargs):
+        events.append(SimpleNamespace(payload=kwargs["payload"]))
+
+    outbox.side_effect = create_event
+    for provider_reference in ("pending-reference-a", "pending-reference-b"):
+        _prepare_terminal_pending_queries(db, payment, attempt, events)
+        provider_processing_service._record_pending_provider_result(
+            db,
+            ATTEMPT_REFERENCE,
+            "PENDING",
+            {
+                "attempt_reference": ATTEMPT_REFERENCE,
+                "provider_reference": provider_reference,
+                "outcome": "PENDING",
+            },
+        )
+
+    assert len(events) == 2
+    assert {
+        event.payload["provider_reference"] for event in events
+    } == {"pending-reference-a", "pending-reference-b"}
+    assert outbox.call_count == 2
+    assert payment.transaction_status == "FAILED"
+    assert attempt.provider_response["outcome"] == "FAILED"
+    ledger_posting.assert_not_called()
+
+
+def test_late_observation_outbox_failure_rolls_back_pending_processing(
+    monkeypatch,
+):
+    db, payment, attempt = _processing_session("PENDING")
+    operation_order = []
+    provider, ledger_posting, outbox = _install_provider_mocks(
+        monkeypatch,
+        operation_order,
+    )
+    monkeypatch.setattr(
+        provider_processing_service,
+        "generate_attempt_reference",
+        lambda: ATTEMPT_REFERENCE,
+    )
+    db.commit.side_effect = lambda: operation_order.append("commit")
+    attempt_response = {
+        "attempt_reference": ATTEMPT_REFERENCE,
+        "provider_reference": "terminal-provider-reference",
+        "outcome": "SUCCESS",
+    }
+    original_execute_side_effect = db.execute.side_effect
+    db.execute.side_effect = [
+        *original_execute_side_effect,
+        _all_result([]),
+    ]
+
+    def terminal_before_pending_result(outcome, attempt_reference):
+        operation_order.append("provider")
+        payment.transaction_status = "SUCCESS"
+        attempt.provider_reference = "terminal-provider-reference"
+        attempt.provider_response = dict(attempt_response)
+        attempt.response_at = object()
+        return {
+            "attempt_reference": attempt_reference,
+            "provider_reference": "late-pending-reference",
+            "outcome": outcome,
+            "message": "Provider still processing",
+        }
+
+    provider.side_effect = terminal_before_pending_result
+
+    def fail_late_observation(**kwargs):
+        operation_order.append(f"outbox:{kwargs['event_type']}")
+        if kwargs["event_type"] == "PAYMENT_PROVIDER_RESULT_AFTER_TERMINAL":
+            raise RuntimeError("late observation Outbox failure")
+
+    outbox.side_effect = fail_late_observation
+
+    with pytest.raises(RuntimeError, match="late observation Outbox failure"):
+        provider_processing_service.process_provider_payment(
+            db,
+            TRANSACTION_ID,
+            "PENDING",
+        )
+
+    assert payment.transaction_status == "SUCCESS"
+    assert attempt.provider_reference == "terminal-provider-reference"
+    assert attempt.provider_response == attempt_response
+    assert operation_order == [
+        "outbox:PAYMENT_ATTEMPT_STARTED",
+        "commit",
+        "provider",
+        "outbox:PAYMENT_PROVIDER_RESULT_AFTER_TERMINAL",
+    ]
+    assert db.commit.call_count == 1
+    db.rollback.assert_called_once()
+    ledger_posting.assert_not_called()
 
 
 @pytest.mark.parametrize(
