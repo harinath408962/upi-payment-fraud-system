@@ -85,3 +85,36 @@ def test_dashboard_assets_exist_under_static_directory():
     assert (_STATIC_DIRECTORY / "dashboard.html").is_file()
     assert (_STATIC_DIRECTORY / "dashboard.css").is_file()
     assert (_STATIC_DIRECTORY / "dashboard.js").is_file()
+
+
+def test_dashboard_includes_ml_fraud_insights_section_and_disclaimer():
+    response, body = _get("/dashboard")
+
+    assert response["status"] == 200
+    assert b'id="fraud-insights-section"' in body
+    assert b'id="fraud-transaction-id"' in body
+    assert b'id="fraud-model-version"' in body
+    assert b'id="fraud-predict-button"' in body
+    assert b'id="fraud-probability"' in body
+    assert b'id="fraud-predicted-class"' in body
+    assert b'id="fraud-risk-category"' in body
+    assert b'id="fraud-result-model-version"' in body
+    assert b'id="fraud-prediction-timestamp"' in body
+    assert b'id="fraud-result"' in body
+    assert b'aria-live="polite"' in body
+    assert (
+        b"predictions are based on synthetic training labels and are not calibrated real-world fraud probabilities"
+        in b" ".join(body.split())
+    )
+
+
+def test_dashboard_js_uses_fraud_prediction_endpoint_without_inner_html():
+    response, body = _get("/static/dashboard.js")
+
+    assert response["status"] == 200
+    assert b"/analytics/fraud/predictions/" in body
+    assert b'detail === "Payment transaction not found"' in body
+    assert b"Number.isSafeInteger(transactionId)" in body
+    assert b"typeof payload?.fraud_probability !== \"number\"" in body
+    assert b"payload.fraud_probability > 1" in body
+    assert b"innerHTML" not in body

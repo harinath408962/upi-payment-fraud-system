@@ -520,6 +520,156 @@ h1 {
   font-style: italic;
 }
 
+.panel-fraud-insights {
+  margin-top: 16px;
+}
+
+.fraud-disclaimer {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid #f0d7a7;
+  border-left: 4px solid #c98622;
+  border-radius: 10px;
+  color: #5b4318;
+  background: #fff9ec;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fraud-form {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.fraud-form label {
+  display: grid;
+  flex: 1 1 200px;
+  gap: 6px;
+  color: #647189;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.fraud-form input {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid #dfe5ec;
+  border-radius: 8px;
+  color: #25334a;
+  background: #fff;
+  font-size: 13px;
+}
+
+.fraud-form input:focus {
+  border-color: #52a89e;
+  outline: 3px solid rgba(8, 127, 117, 0.12);
+}
+
+.fraud-form-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.fraud-status {
+  margin: 0;
+  color: #657187;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.fraud-status.is-error {
+  padding: 12px 14px;
+  border: 1px solid #f1c7c7;
+  border-radius: 10px;
+  color: #8d2929;
+  background: #fff2f1;
+}
+
+.fraud-status.is-loading {
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.fraud-status.is-success {
+  color: #4f6078;
+}
+
+.fraud-result {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #edf0f4;
+}
+
+.fraud-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.fraud-metric-card {
+  padding: 14px 12px;
+  border: 1px solid #edf0f4;
+  border-radius: 12px;
+  background: #fafbfd;
+}
+
+.fraud-metric-card-wide {
+  grid-column: span 4;
+}
+
+.fraud-metric-value {
+  margin: 0;
+  color: #1b2b40;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  word-break: break-word;
+}
+
+.fraud-metric-mono {
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.risk-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #3e4d63;
+  background: #e9eef5;
+}
+
+.risk-badge-low {
+  color: #1e7652;
+  background: #e6f5ec;
+}
+
+.risk-badge-medium {
+  color: #8c5a0e;
+  background: #fff3da;
+}
+
+.risk-badge-high {
+  color: #a6441c;
+  background: #ffece3;
+}
+
+.risk-badge-critical {
+  color: #8d2929;
+  background: #fde7e7;
+}
+
 .page-footer {
   padding: 24px 2px 0;
   color: #8793a5;
@@ -539,6 +689,14 @@ h1 {
 
   .date-filter {
     align-self: flex-start;
+  }
+
+  .fraud-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .fraud-metric-card-wide {
+    grid-column: span 2;
   }
 }
 
@@ -579,6 +737,22 @@ h1 {
 
   .filter-actions .button {
     flex: 1;
+  }
+
+  .fraud-form-actions {
+    flex: 1 1 100%;
+  }
+
+  .fraud-form-actions .button {
+    flex: 1;
+  }
+
+  .fraud-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .fraud-metric-card-wide {
+    grid-column: auto;
   }
 
   .reconciliation-grid {
