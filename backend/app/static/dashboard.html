@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101b2c">
+    <title>Payment analytics | UPI</title>
+    <link rel="stylesheet" href="/static/dashboard.css">
+    <script src="/static/dashboard.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/dashboard" aria-label="UPI analytics home">
+        <span class="brand-mark" aria-hidden="true">U</span>
+        <span>
+          <span class="brand-name">UPI Operations</span>
+          <span class="brand-caption">Payments intelligence</span>
+        </span>
+      </a>
+      <span class="environment-label">Analytics</span>
+    </header>
+
+    <main class="page-shell">
+      <section class="page-heading" aria-labelledby="page-title">
+        <div>
+          <p class="eyebrow">ROLE 3 · OVERVIEW</p>
+          <h1 id="page-title">Payment analytics</h1>
+          <p class="page-description">
+            Monitor payments, refunds, settlements, reconciliation, and ledger
+            activity.
+          </p>
+        </div>
+        <form id="date-filter" class="date-filter">
+          <label>
+            <span>From</span>
+            <input id="start-date" name="start_date" type="date">
+          </label>
+          <label>
+            <span>To</span>
+            <input id="end-date" name="end_date" type="date">
+          </label>
+          <div class="filter-actions">
+            <button class="button button-primary" type="submit">Apply</button>
+            <button class="button button-secondary" id="reset-dates" type="button">
+              Reset
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <p id="dashboard-status" class="status-banner" role="status" aria-live="polite">
+        Loading analytics…
+      </p>
+
+      <section id="empty-state" class="empty-state" hidden>
+        <span class="empty-icon" aria-hidden="true">—</span>
+        <h2>No analytics for this range</h2>
+        <p>Try a different date range or clear the filters.</p>
+      </section>
+
+      <div id="dashboard-content" class="dashboard-grid" hidden>
+        <section class="panel panel-payments" aria-labelledby="payments-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">PAYMENTS</p>
+              <h2 id="payments-title">Payment volume</h2>
+            </div>
+            <span class="panel-icon" aria-hidden="true">↗</span>
+          </div>
+          <div class="metric-row">
+            <div>
+              <span class="metric-label">Transactions</span>
+              <strong class="metric-value" id="payment-count">0</strong>
+            </div>
+            <div class="metric-aside">
+              <span class="metric-label">Success rate</span>
+              <strong class="metric-value metric-value-small" id="payment-success-rate">0%</strong>
+            </div>
+          </div>
+          <div class="metric-block">
+            <h3>Total amount</h3>
+            <ul id="payment-amounts" class="value-list"></ul>
+          </div>
+          <div class="metric-block">
+            <h3>Payment status</h3>
+            <ul id="payment-statuses" class="status-list"></ul>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="refunds-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">REFUNDS</p>
+              <h2 id="refunds-title">Refund summary</h2>
+            </div>
+            <span class="panel-icon panel-icon-violet" aria-hidden="true">↩</span>
+          </div>
+          <div class="metric-row">
+            <div>
+              <span class="metric-label">Refunds</span>
+              <strong class="metric-value" id="refund-count">0</strong>
+            </div>
+          </div>
+          <div class="metric-block">
+            <h3>Amount by currency</h3>
+            <ul id="refund-amounts" class="value-list"></ul>
+          </div>
+          <div class="metric-block">
+            <h3>Refund status</h3>
+            <ul id="refund-statuses" class="status-list"></ul>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="settlements-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">SETTLEMENTS</p>
+              <h2 id="settlements-title">Settlement summary</h2>
+            </div>
+            <span class="panel-icon panel-icon-amber" aria-hidden="true">⇄</span>
+          </div>
+          <div class="metric-row">
+            <div>
+              <span class="metric-label">Batches</span>
+              <strong class="metric-value" id="settlement-count">0</strong>
+            </div>
+          </div>
+          <div class="amount-columns">
+            <div class="metric-block">
+              <h3>Gross amount</h3>
+              <ul id="settlement-gross" class="value-list"></ul>
+            </div>
+            <div class="metric-block">
+              <h3>Net amount</h3>
+              <ul id="settlement-net" class="value-list"></ul>
+            </div>
+          </div>
+          <div class="metric-block">
+            <h3>Settlement status</h3>
+            <ul id="settlement-statuses" class="status-list"></ul>
+          </div>
+        </section>
+
+        <section class="panel panel-reconciliation" aria-labelledby="reconciliation-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">RECONCILIATION</p>
+              <h2 id="reconciliation-title">Payout matching</h2>
+            </div>
+            <span class="panel-icon panel-icon-green" aria-hidden="true">✓</span>
+          </div>
+          <div class="reconciliation-grid">
+            <div class="reconciliation-stat">
+              <span class="metric-label">Matched runs</span>
+              <strong id="reconciliation-matched">0</strong>
+            </div>
+            <div class="reconciliation-stat">
+              <span class="metric-label">Mismatched runs</span>
+              <strong id="reconciliation-mismatched">0</strong>
+            </div>
+            <div class="reconciliation-stat reconciliation-stat-open">
+              <span class="metric-label">Open exceptions</span>
+              <strong id="reconciliation-open">0</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel panel-ledger" aria-labelledby="ledger-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">LEDGER</p>
+              <h2 id="ledger-title">Debit and credit totals</h2>
+            </div>
+            <span class="panel-icon panel-icon-blue" aria-hidden="true">≋</span>
+          </div>
+          <div id="ledger-totals" class="ledger-list"></div>
+        </section>
+      </div>
+
+      <footer class="page-footer">
+        Amounts are shown separately by currency. Date filters include both
+        selected dates.
+      </footer>
+    </main>
+  </body>
+</html>
