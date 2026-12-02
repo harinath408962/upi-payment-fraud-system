@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -6,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     APP_NAME: str = "UPI Payment and Fraud Detection System"
     DATABASE_URL: str
+    FRAUD_MODEL_ARTIFACT_DIR: Path = Path("artifacts") / "fraud_models"
 
     # Controls development-only API endpoints.
     DEBUG: bool = False
