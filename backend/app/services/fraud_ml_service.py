@@ -147,6 +147,10 @@ class FraudModelArtifactError(ValueError):
     """Raised when a trusted model artifact is missing or incompatible."""
 
 
+class InvalidFraudModelVersionError(FraudModelArtifactError):
+    """Raised when a model version is not a safe version identifier."""
+
+
 class UnknownFraudModelVersionError(FraudModelArtifactError):
     """Raised when the selected version is not present in the model store."""
 
@@ -641,7 +645,7 @@ def _validate_model_version(model_version: str) -> str:
         r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?",
         model_version,
     ):
-        raise FraudModelArtifactError(
+        raise InvalidFraudModelVersionError(
             "Model version must be a semantic version such as '1.0.0'"
         )
     return model_version

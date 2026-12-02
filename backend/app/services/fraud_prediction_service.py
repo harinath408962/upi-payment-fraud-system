@@ -1,11 +1,15 @@
 from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import TypedDict
 
 import numpy as np
 
+from app.core.config import settings
 from app.services.fraud_ml_service import (
     FraudMLTrainingError,
     FraudModelArtifactError,
+    PersistedFraudModel,
     feature_matrix_from_rows,
     flatten_fraud_feature_output,
     load_trusted_fraud_model,
@@ -29,7 +33,21 @@ class FraudPredictionFeatureError(ValueError):
     """Raised when feature-service output is missing or incompatible."""
 
 
+@lru_cache(maxsize=8)
+def _load_cached_model(
+    model_version: str,
+    _configured_artifact_dir: str,
+) -> PersistedFraudModel:
+    return load_trusted_fraud_model(model_version)
+
+
+def clear_fraud_prediction_model_cache() -> None:
+    """Invalidate loaded models after an administrative artifact change."""
+    _load_cached_model.cache_clear()
+
+
 def _risk_category(probability: float) -> str:
+    """Map the uncalibrated score to display-only percentage buckets."""
     score = int(probability * 100)
     if score < 30:
         return "LOW"
@@ -45,7 +63,10 @@ def predict_transaction_fraud(
     model_version: str,
 ) -> FraudPrediction:
     """Return an analytics-only prediction from one trusted model version."""
-    loaded = load_trusted_fraud_model(model_version)
+    loaded = _load_cached_model(
+        model_version,
+        str(Path(settings.FRAUD_MODEL_ARTIFACT_DIR).expanduser()),
+    )
     metadata = loaded.metadata
     try:
         feature_row = flatten_fraud_feature_output(

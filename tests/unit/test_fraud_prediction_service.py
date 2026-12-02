@@ -21,6 +21,7 @@ from app.services.fraud_ml_service import (
 )
 from app.services.fraud_prediction_service import (
     FraudPredictionFeatureError,
+    clear_fraud_prediction_model_cache,
     predict_transaction_fraud,
 )
 
@@ -39,6 +40,13 @@ def trained_result():
 def artifact_root(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "FRAUD_MODEL_ARTIFACT_DIR", tmp_path)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def clear_prediction_cache():
+    clear_fraud_prediction_model_cache()
+    yield
+    clear_fraud_prediction_model_cache()
 
 
 @pytest.fixture
@@ -173,6 +181,33 @@ def test_prediction_output_uses_stored_threshold_and_disclaimer(
     assert "not a calibrated real-world fraud probability" in (
         prediction["disclaimer"]
     )
+
+
+def test_model_loading_is_cached_by_version_and_explicitly_invalidated(
+    artifact_root,
+    persisted_artifact,
+    monkeypatch,
+):
+    loader = fraud_prediction_service.load_trusted_fraud_model
+    loaded_versions = []
+
+    def counting_loader(model_version):
+        loaded_versions.append(model_version)
+        return loader(model_version)
+
+    monkeypatch.setattr(
+        fraud_prediction_service,
+        "load_trusted_fraud_model",
+        counting_loader,
+    )
+    predict_transaction_fraud(_feature_output(), "1.0.0")
+    predict_transaction_fraud(_feature_output(), "1.0.0")
+
+    assert loaded_versions == ["1.0.0"]
+
+    clear_fraud_prediction_model_cache()
+    predict_transaction_fraud(_feature_output(), "1.0.0")
+    assert loaded_versions == ["1.0.0", "1.0.0"]
 
 
 @pytest.mark.parametrize(

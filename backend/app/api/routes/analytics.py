@@ -2,14 +2,29 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import TypeAlias
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.models.payment_transaction import PaymentTransaction
 from app.services.analytics_service import (
     AnalyticsCurrencyError,
     get_role3_analytics,
+)
+from app.services.fraud_feature_service import (
+    FraudFeatureError,
+    get_transaction_fraud_features,
+)
+from app.services.fraud_ml_service import (
+    FraudModelArtifactError,
+    InvalidFraudModelVersionError,
+    UnknownFraudModelVersionError,
+)
+from app.services.fraud_prediction_service import (
+    FraudPredictionFeatureError,
+    predict_transaction_fraud,
 )
 
 
@@ -55,6 +70,18 @@ class Role3AnalyticsResponse(BaseModel):
     settlements: SettlementAnalyticsResponse
     reconciliation: ReconciliationAnalyticsResponse
     ledger: dict[str, LedgerCurrencyTotalsResponse]
+
+
+class FraudDemonstrationPredictionResponse(BaseModel):
+    fraud_probability: float
+    predicted_class: int
+    risk_category: str
+    model_name: str
+    model_version: str
+    prediction_timestamp: datetime
+    is_synthetic_demonstration: bool
+    probability_is_calibrated: bool
+    disclaimer: str
 
 
 def _get_date_range(
@@ -163,3 +190,53 @@ def get_ledger_analytics(
     date_range: DateRange = Depends(_get_date_range),
 ):
     return _read_analytics(db, date_range)["ledger"]
+
+
+@router.get(
+    "/fraud/predictions/{transaction_id}",
+    response_model=FraudDemonstrationPredictionResponse,
+)
+def get_fraud_demonstration_prediction(
+    transaction_id: int = Path(
+        ...,
+        gt=0,
+        description="Existing payment transaction identifier.",
+    ),
+    model_version: str = Query(
+        ...,
+        description="Explicit persisted synthetic demonstration model version.",
+    ),
+    db: Session = Depends(get_db),
+):
+    payment = db.execute(
+        select(PaymentTransaction).where(
+            PaymentTransaction.transaction_id == transaction_id
+        )
+    ).scalar_one_or_none()
+    if payment is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Payment transaction not found",
+        )
+
+    try:
+        features = get_transaction_fraud_features(
+            db,
+            transaction_id,
+            payment.created_at,
+        )
+        return predict_transaction_fraud(features, model_version)
+    except InvalidFraudModelVersionError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except UnknownFraudModelVersionError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except FraudModelArtifactError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Fraud demonstration model artifact is unavailable or invalid",
+        ) from error
+    except (FraudFeatureError, FraudPredictionFeatureError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Fraud features are incompatible: {error}",
+        ) from error
