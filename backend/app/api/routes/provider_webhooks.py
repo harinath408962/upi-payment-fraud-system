@@ -17,7 +17,7 @@ from app.schemas.provider_webhook import (
 )
 from app.services.payment_service import PaymentServiceError
 from app.services.provider_processing_service import (
-    _confirm_provider_payment_core,
+    process_provider_webhook_result,
 )
 from app.services.provider_webhook_event_store import (
     archive_provider_webhook_event,
@@ -185,11 +185,13 @@ async def receive_provider_webhook(
             "outcome": envelope.data.outcome,
             "message": envelope.data.message,
         }
-        payment = _confirm_provider_payment_core(
-            db,
-            envelope.data.attempt_reference,
-            envelope.data.outcome,
-            provider_response,
+        payment, _is_stale = process_provider_webhook_result(
+            db=db,
+            transaction_id=transaction_id,
+            attempt_reference=envelope.data.attempt_reference,
+            outcome=envelope.data.outcome,
+            provider_response=provider_response,
+            provider_event_id=envelope.provider_event_id,
         )
         mark_provider_webhook_receipt_processed(
             db,

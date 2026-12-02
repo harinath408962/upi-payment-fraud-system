@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -423,6 +424,133 @@ def test_confirmation_core_rejects_already_resolved_attempt(monkeypatch):
     ledger_posting.assert_not_called()
     outbox.assert_not_called()
     db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("stored_outcome", "stored_reference"),
+    [
+        ("FAILED", "stored-failure-reference"),
+        ("SUCCESS", "stored-success-reference"),
+    ],
+)
+def test_late_stale_success_records_reconciliation_without_overwriting_attempt(
+    monkeypatch,
+    stored_outcome,
+    stored_reference,
+):
+    payment = SimpleNamespace(
+        transaction_id=TRANSACTION_ID,
+        transaction_status="PENDING",
+    )
+    stale_attempt_reference = f"ATT-{uuid4().hex.upper()}"
+    stale_attempt = PaymentAttempt(
+        transaction_id=TRANSACTION_ID,
+        attempt_number=1,
+        attempt_reference=stale_attempt_reference,
+        provider_reference=stored_reference,
+        provider_response={
+            "attempt_reference": stale_attempt_reference,
+            "provider_reference": stored_reference,
+            "outcome": stored_outcome,
+        },
+        response_at=datetime(2026, 1, 1),
+    )
+    current_attempt = PaymentAttempt(
+        transaction_id=TRANSACTION_ID,
+        attempt_number=2,
+        attempt_reference=f"ATT-{uuid4().hex.upper()}",
+    )
+    db = Mock(spec=Session)
+    db.execute.side_effect = [
+        _scalar_result(payment),
+        _scalar_result(stale_attempt),
+        _first_result(current_attempt),
+    ]
+    original_response = dict(stale_attempt.provider_response)
+    _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
+
+    result, was_stale = provider_processing_service.process_provider_webhook_result(
+        db=db,
+        transaction_id=payment.transaction_id,
+        attempt_reference=stale_attempt.attempt_reference,
+        outcome="SUCCESS",
+        provider_response={
+            "attempt_reference": stale_attempt.attempt_reference,
+            "provider_reference": "new-late-success-reference",
+            "outcome": "SUCCESS",
+        },
+        provider_event_id="evt-late-success",
+    )
+
+    statements = [call.args[0] for call in db.execute.call_args_list]
+    assert str(statements[0]).startswith("SELECT")
+    assert "payment_transactions" in str(statements[0])
+    assert "payment_attempts" in str(statements[1])
+    assert "payment_attempts" in str(statements[2])
+    assert all(statement._for_update_arg is not None for statement in statements)
+    assert result is payment
+    assert was_stale is True
+    assert payment.transaction_status == "PENDING"
+    assert stale_attempt.provider_reference == stored_reference
+    assert stale_attempt.provider_response == original_response
+    assert stale_attempt.response_at == datetime(2026, 1, 1)
+    outbox.assert_called_once()
+    assert outbox.call_args.kwargs["event_type"] == (
+        "PAYMENT_LATE_SUCCESS_RECONCILIATION_REQUIRED"
+    )
+    assert outbox.call_args.kwargs["payload"] == {
+        "transaction_id": payment.transaction_id,
+        "attempt_reference": stale_attempt.attempt_reference,
+        "attempt_number": 1,
+        "current_attempt_reference": current_attempt.attempt_reference,
+        "provider_event_id": "evt-late-success",
+        "provider_reference": "new-late-success-reference",
+        "outcome": "SUCCESS",
+    }
+    ledger_posting.assert_not_called()
+    db.commit.assert_not_called()
+    db.rollback.assert_not_called()
+
+
+def test_current_webhook_result_uses_existing_confirmation_core(monkeypatch):
+    db, payment = _confirmation_session()
+    attempt = _attempt()
+    db.execute.side_effect = [
+        _scalar_result(payment),
+        _scalar_result(attempt),
+        _first_result(attempt),
+    ]
+    confirmation = Mock(return_value=payment)
+    monkeypatch.setattr(
+        provider_processing_service,
+        "_confirm_provider_payment_core",
+        confirmation,
+    )
+    provider_response = {
+        "attempt_reference": ATTEMPT_REFERENCE,
+        "provider_reference": "provider-reference",
+        "outcome": "SUCCESS",
+    }
+
+    result, was_stale = provider_processing_service.process_provider_webhook_result(
+        db=db,
+        transaction_id=TRANSACTION_ID,
+        attempt_reference=ATTEMPT_REFERENCE,
+        outcome="SUCCESS",
+        provider_response=provider_response,
+        provider_event_id="evt-current",
+    )
+
+    assert result is payment
+    assert was_stale is False
+    confirmation.assert_called_once_with(
+        db,
+        ATTEMPT_REFERENCE,
+        "SUCCESS",
+        provider_response,
+    )
+    db.commit.assert_not_called()
+    db.rollback.assert_not_called()
 
 
 @pytest.mark.parametrize(

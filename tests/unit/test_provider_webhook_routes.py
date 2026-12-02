@@ -83,10 +83,10 @@ def webhook_client(monkeypatch):
         transaction_id=TRANSACTION_ID,
         transaction_status="SUCCESS",
     )
-    confirm = Mock(return_value=payment)
+    confirm = Mock(return_value=(payment, False))
     monkeypatch.setattr(
         provider_webhooks,
-        "_confirm_provider_payment_core",
+        "process_provider_webhook_result",
         confirm,
     )
 
@@ -178,12 +178,14 @@ def test_valid_signature_registers_receipt_and_confirms_exact_attempt(
         "payment_status": "SUCCESS",
     }
     confirm.assert_called_once()
-    assert confirm.call_args.args[0] is db
-    assert confirm.call_args.args[1] == ATTEMPT_REFERENCE
-    assert confirm.call_args.args[2] == "SUCCESS"
-    assert confirm.call_args.args[3]["provider_reference"] == (
+    assert confirm.call_args.kwargs["db"] is db
+    assert confirm.call_args.kwargs["transaction_id"] == TRANSACTION_ID
+    assert confirm.call_args.kwargs["attempt_reference"] == ATTEMPT_REFERENCE
+    assert confirm.call_args.kwargs["outcome"] == "SUCCESS"
+    assert confirm.call_args.kwargs["provider_response"]["provider_reference"] == (
         "RZP_SIM_123456789ABC"
     )
+    assert confirm.call_args.kwargs["provider_event_id"] == "evt-payment-001"
     assert list(receipts.values())[0].processing_status == "PROCESSED"
     db.commit.assert_called_once_with()
     db.rollback.assert_not_called()

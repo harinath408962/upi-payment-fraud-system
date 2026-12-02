@@ -239,6 +239,97 @@ def _lock_current_attempt(
     return payment, current_attempt
 
 
+def process_provider_webhook_result(
+    db: Session,
+    transaction_id: int,
+    attempt_reference: str,
+    outcome: str,
+    provider_response: dict,
+    provider_event_id: str,
+) -> tuple[PaymentTransaction, bool]:
+    if outcome not in {"SUCCESS", "FAILED"}:
+        raise PaymentServiceError("Invalid confirmation outcome", 400)
+    if not isinstance(provider_response, dict):
+        raise PaymentServiceError("Invalid provider response", 400)
+    if provider_response.get("attempt_reference") != attempt_reference:
+        raise PaymentServiceError("Attempt reference does not match", 409)
+    if provider_response.get("outcome") != outcome:
+        raise PaymentServiceError("Provider outcome does not match", 409)
+
+    provider_reference = provider_response.get("provider_reference")
+    if not isinstance(provider_reference, str) or not provider_reference.strip():
+        raise PaymentServiceError("Provider reference is required", 400)
+
+    payment = db.execute(
+        select(PaymentTransaction)
+        .where(PaymentTransaction.transaction_id == transaction_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+    if payment is None:
+        raise PaymentServiceError("Payment not found", 404)
+
+    attempt = db.execute(
+        select(PaymentAttempt)
+        .where(
+            PaymentAttempt.transaction_id == transaction_id,
+            PaymentAttempt.attempt_reference == attempt_reference,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if attempt is None:
+        raise PaymentServiceError("Payment attempt not found", 404)
+
+    current_attempt = db.execute(
+        select(PaymentAttempt)
+        .where(PaymentAttempt.transaction_id == transaction_id)
+        .order_by(PaymentAttempt.attempt_number.desc())
+        .limit(1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalars().first()
+    if current_attempt is None:
+        raise PaymentServiceError(
+            "No provider attempt found for this payment",
+            409,
+        )
+
+    if current_attempt.attempt_reference != attempt_reference:
+        if outcome != "SUCCESS":
+            raise PaymentServiceError(
+                "Provider callback does not match the current payment attempt",
+                409,
+            )
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="PAYMENT",
+            aggregate_id=payment.transaction_id,
+            transaction_id=payment.transaction_id,
+            event_type="PAYMENT_LATE_SUCCESS_RECONCILIATION_REQUIRED",
+            payload={
+                "transaction_id": payment.transaction_id,
+                "attempt_reference": attempt.attempt_reference,
+                "attempt_number": attempt.attempt_number,
+                "current_attempt_reference": current_attempt.attempt_reference,
+                "provider_event_id": provider_event_id,
+                "provider_reference": provider_reference,
+                "outcome": outcome,
+            },
+        )
+        return payment, True
+
+    return (
+        _confirm_provider_payment_core(
+            db,
+            attempt_reference,
+            outcome,
+            provider_response,
+        ),
+        False,
+    )
+
+
 def _record_pending_provider_result(
     db: Session,
     attempt_reference: str,

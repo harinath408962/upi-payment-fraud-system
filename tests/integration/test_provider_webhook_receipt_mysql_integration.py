@@ -8,7 +8,13 @@ import pytest
 from sqlalchemy import delete, event, func, select, text
 
 from app.db.session import SessionLocal, engine
+from app.models.customer import Customer
+from app.models.merchant import Merchant
+from app.models.outbox_event import OutboxEvent
+from app.models.payment_method import PaymentMethod
+from app.models.payment_transaction import PaymentTransaction
 from app.models.provider_webhook_receipt import ProviderWebhookReceipt
+from app.services.outbox_service import create_outbox_event
 from app.services.provider_webhook_receipt_service import (
     ProviderWebhookReceiptConflict,
     mark_provider_webhook_receipt_processed,
@@ -46,17 +52,24 @@ def mysql8_innodb_test_database():
                     SELECT TABLE_NAME, ENGINE
                     FROM information_schema.TABLES
                     WHERE TABLE_SCHEMA = DATABASE()
-                      AND TABLE_NAME = 'provider_webhook_receipts'
+                      AND TABLE_NAME IN (
+                          'provider_webhook_receipts',
+                          'outbox_events'
+                      )
                     """
                 )
             ).all()
         )
-        assert "provider_webhook_receipts" in table_engines, (
-            "The provider_webhook_receipts table is missing from the test "
-            "database."
+        missing_tables = {
+            "provider_webhook_receipts",
+            "outbox_events",
+        } - table_engines.keys()
+        assert not missing_tables, (
+            "Required webhook receipt/Outbox tables are missing from the test "
+            f"database: {sorted(missing_tables)}"
         )
-        if table_engines["provider_webhook_receipts"] != "InnoDB":
-            pytest.skip("Provider webhook receipts must use InnoDB.")
+        if any(engine_name != "InnoDB" for engine_name in table_engines.values()):
+            pytest.skip("Provider webhook receipts and Outbox must use InnoDB.")
 
     lock_connection = engine.connect()
     acquired_lock = False
@@ -114,7 +127,103 @@ def receipt_identity_factory(mysql8_innodb_test_database):
                 cleanup_session.close()
 
 
-def _register(db, provider, provider_event_id, body_sha256=BODY_SHA256):
+@pytest.fixture
+def payment_identity_factory(mysql8_innodb_test_database):
+    identities: list[tuple[int, int, int, int]] = []
+
+    def create_payment():
+        suffix = uuid4().hex
+        numeric_suffix = str(int(suffix[:8], 16) % 10**9).zfill(9)
+        session = SessionLocal()
+        try:
+            merchant = Merchant(
+                merchant_name="Webhook Receipt Integration Merchant",
+                email=f"merchant-{suffix}@example.test",
+                phone=f"9{numeric_suffix}",
+            )
+            customer = Customer(
+                customer_name="Webhook Receipt Integration Customer",
+                email=f"customer-{suffix}@example.test",
+                phone=f"8{numeric_suffix}",
+            )
+            session.add_all([merchant, customer])
+            session.flush()
+
+            payment_method = PaymentMethod(
+                customer_id=customer.customer_id,
+                method_type="UPI",
+                payment_token=f"webhook-integration-{suffix}",
+            )
+            session.add(payment_method)
+            session.flush()
+
+            payment = PaymentTransaction(
+                merchant_id=merchant.merchant_id,
+                customer_id=customer.customer_id,
+                payment_method_id=payment_method.payment_method_id,
+                idempotency_key=f"webhook-integration-{suffix}",
+                request_hash="a" * 64,
+                amount="10.00",
+                currency="INR",
+                transaction_status="PENDING",
+            )
+            session.add(payment)
+            session.flush()
+            identities.append(
+                (
+                    merchant.merchant_id,
+                    customer.customer_id,
+                    payment_method.payment_method_id,
+                    payment.transaction_id,
+                )
+            )
+            session.commit()
+            return payment.transaction_id
+        finally:
+            session.close()
+
+    try:
+        yield create_payment
+    finally:
+        if identities:
+            cleanup_session = SessionLocal()
+            try:
+                transaction_ids = [identity[3] for identity in identities]
+                customer_ids = [identity[1] for identity in identities]
+                merchant_ids = [identity[0] for identity in identities]
+                cleanup_session.execute(
+                    delete(OutboxEvent).where(
+                        OutboxEvent.transaction_id.in_(transaction_ids)
+                    )
+                )
+                cleanup_session.execute(
+                    delete(PaymentTransaction).where(
+                        PaymentTransaction.transaction_id.in_(transaction_ids)
+                    )
+                )
+                cleanup_session.execute(
+                    delete(PaymentMethod).where(
+                        PaymentMethod.customer_id.in_(customer_ids)
+                    )
+                )
+                cleanup_session.execute(
+                    delete(Customer).where(Customer.customer_id.in_(customer_ids))
+                )
+                cleanup_session.execute(
+                    delete(Merchant).where(Merchant.merchant_id.in_(merchant_ids))
+                )
+                cleanup_session.commit()
+            finally:
+                cleanup_session.close()
+
+
+def _register(
+    db,
+    provider,
+    provider_event_id,
+    body_sha256=BODY_SHA256,
+    aggregate_id=1,
+):
     return register_provider_webhook_receipt(
         db,
         provider=provider,
@@ -122,7 +231,7 @@ def _register(db, provider, provider_event_id, body_sha256=BODY_SHA256):
         body_sha256=body_sha256,
         event_type="payment.status_updated",
         aggregate_type="PAYMENT",
-        aggregate_id=1,
+        aggregate_id=aggregate_id,
     )
 
 
@@ -198,6 +307,108 @@ def test_mysql_caller_commit_persists_receipt(receipt_identity_factory):
         assert receipt.processing_status == "PROCESSED"
         assert receipt.processed_at is not None
         assert receipt.received_at is not None
+    finally:
+        verification_session.close()
+
+
+def test_mysql_receipt_and_reconciliation_event_commit_together(
+    receipt_identity_factory,
+    payment_identity_factory,
+):
+    provider, event_id = receipt_identity_factory()
+    transaction_id = payment_identity_factory()
+    session = SessionLocal()
+    outbox_event_id = None
+    try:
+        receipt_result = _register(
+            session,
+            provider,
+            event_id,
+            aggregate_id=transaction_id,
+        )
+        outbox_event = create_outbox_event(
+            db=session,
+            aggregate_type="PAYMENT",
+            aggregate_id=transaction_id,
+            transaction_id=transaction_id,
+            event_type="PAYMENT_LATE_SUCCESS_RECONCILIATION_REQUIRED",
+            payload={
+                "transaction_id": transaction_id,
+                "attempt_reference": "ATT-LATE",
+                "attempt_number": 1,
+                "current_attempt_reference": "ATT-CURRENT",
+                "provider_event_id": event_id,
+                "provider_reference": "provider-late-success",
+                "outcome": "SUCCESS",
+            },
+        )
+        outbox_event.delivery_status = "FAILED"
+        outbox_event_id = outbox_event.outbox_event_id
+        mark_provider_webhook_receipt_processed(session, receipt_result.receipt)
+        session.commit()
+    finally:
+        session.close()
+
+    verification_session = SessionLocal()
+    try:
+        receipt = verification_session.execute(
+            select(ProviderWebhookReceipt).where(
+                ProviderWebhookReceipt.provider == provider,
+                ProviderWebhookReceipt.provider_event_id == event_id,
+            )
+        ).scalar_one()
+        outbox_event = verification_session.get(OutboxEvent, outbox_event_id)
+        assert receipt.processing_status == "PROCESSED"
+        assert outbox_event is not None
+        assert outbox_event.event_type == (
+            "PAYMENT_LATE_SUCCESS_RECONCILIATION_REQUIRED"
+        )
+        assert outbox_event.payload["provider_event_id"] == event_id
+    finally:
+        verification_session.close()
+
+
+def test_mysql_rollback_removes_receipt_and_reconciliation_event(
+    receipt_identity_factory,
+    payment_identity_factory,
+):
+    provider, event_id = receipt_identity_factory()
+    transaction_id = payment_identity_factory()
+    session = SessionLocal()
+    outbox_event_id = None
+    try:
+        receipt_result = _register(
+            session,
+            provider,
+            event_id,
+            aggregate_id=transaction_id,
+        )
+        outbox_event = create_outbox_event(
+            db=session,
+            aggregate_type="PAYMENT",
+            aggregate_id=transaction_id,
+            transaction_id=transaction_id,
+            event_type="PAYMENT_LATE_SUCCESS_RECONCILIATION_REQUIRED",
+            payload={
+                "transaction_id": transaction_id,
+                "attempt_reference": "ATT-LATE",
+                "attempt_number": 1,
+                "current_attempt_reference": "ATT-CURRENT",
+                "provider_event_id": event_id,
+                "provider_reference": "provider-late-success",
+                "outcome": "SUCCESS",
+            },
+        )
+        outbox_event_id = outbox_event.outbox_event_id
+        mark_provider_webhook_receipt_processed(session, receipt_result.receipt)
+        session.rollback()
+    finally:
+        session.close()
+
+    assert _count(provider, event_id) == 0
+    verification_session = SessionLocal()
+    try:
+        assert verification_session.get(OutboxEvent, outbox_event_id) is None
     finally:
         verification_session.close()
 
