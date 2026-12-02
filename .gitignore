@@ -20,3 +20,6 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Generated ML model artifacts
+/artifacts/fraud_models/
