@@ -709,6 +709,7 @@ def test_late_stale_success_records_reconciliation_without_overwriting_attempt(
         _scalar_result(payment),
         _scalar_result(stale_attempt),
         _first_result(current_attempt),
+        _all_result([]),
     ]
     original_response = dict(stale_attempt.provider_response)
     _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
@@ -732,6 +733,7 @@ def test_late_stale_success_records_reconciliation_without_overwriting_attempt(
     assert "payment_attempts" in str(statements[1])
     assert "payment_attempts" in str(statements[2])
     assert all(statement._for_update_arg is not None for statement in statements)
+    assert "outbox_events" in str(statements[3])
     assert result is payment
     assert was_stale is True
     assert payment.transaction_status == "PENDING"
@@ -754,6 +756,162 @@ def test_late_stale_success_records_reconciliation_without_overwriting_attempt(
     ledger_posting.assert_not_called()
     db.commit.assert_not_called()
     db.rollback.assert_not_called()
+
+
+def _stale_webhook_session(existing_events=()):
+    payment = SimpleNamespace(
+        transaction_id=TRANSACTION_ID,
+        transaction_status="PENDING",
+    )
+    stale_attempt = PaymentAttempt(
+        transaction_id=TRANSACTION_ID,
+        attempt_number=1,
+        attempt_reference=f"ATT-{uuid4().hex.upper()}",
+    )
+    current_attempt = PaymentAttempt(
+        transaction_id=TRANSACTION_ID,
+        attempt_number=2,
+        attempt_reference=f"ATT-{uuid4().hex.upper()}",
+    )
+    db = Mock(spec=Session)
+    db.execute.side_effect = [
+        _scalar_result(payment),
+        _scalar_result(stale_attempt),
+        _first_result(current_attempt),
+        _all_result(list(existing_events)),
+    ]
+    return db, payment, stale_attempt, current_attempt
+
+
+def _process_stale_success(
+    db,
+    payment,
+    stale_attempt,
+    provider_reference,
+    provider_event_id,
+):
+    return provider_processing_service.process_provider_webhook_result(
+        db=db,
+        transaction_id=payment.transaction_id,
+        attempt_reference=stale_attempt.attempt_reference,
+        outcome="SUCCESS",
+        provider_response={
+            "attempt_reference": stale_attempt.attempt_reference,
+            "provider_reference": provider_reference,
+            "outcome": "SUCCESS",
+        },
+        provider_event_id=provider_event_id,
+    )
+
+
+def test_stale_success_deduplicates_different_provider_event_ids(monkeypatch):
+    db, payment, stale_attempt, _ = _stale_webhook_session()
+    events = []
+    _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
+
+    def create_event(**kwargs):
+        events.append(SimpleNamespace(payload=kwargs["payload"]))
+
+    outbox.side_effect = create_event
+
+    for event_id in ("evt-late-success-1", "evt-late-success-2"):
+        db.execute.side_effect = [
+            _scalar_result(payment),
+            _scalar_result(stale_attempt),
+            _first_result(
+                PaymentAttempt(
+                    transaction_id=TRANSACTION_ID,
+                    attempt_number=2,
+                    attempt_reference="ATT-CURRENT",
+                )
+            ),
+            _all_result(events),
+        ]
+        result, was_stale = _process_stale_success(
+            db,
+            payment,
+            stale_attempt,
+            "late-success-reference",
+            event_id,
+        )
+        assert result is payment
+        assert was_stale is True
+
+    assert len(events) == 1
+    assert events[0].payload["provider_event_id"] == "evt-late-success-1"
+    outbox.assert_called_once()
+    assert payment.transaction_status == "PENDING"
+    assert stale_attempt.provider_response is None
+    assert stale_attempt.provider_reference is None
+    ledger_posting.assert_not_called()
+
+
+def test_stale_success_with_different_provider_reference_creates_event(
+    monkeypatch,
+):
+    db, payment, stale_attempt, current_attempt = _stale_webhook_session()
+    existing_event = SimpleNamespace(
+        payload={
+            "transaction_id": TRANSACTION_ID,
+            "attempt_reference": stale_attempt.attempt_reference,
+            "outcome": "SUCCESS",
+            "provider_reference": "existing-provider-reference",
+        }
+    )
+    db.execute.side_effect = [
+        _scalar_result(payment),
+        _scalar_result(stale_attempt),
+        _first_result(current_attempt),
+        _all_result([existing_event]),
+    ]
+    _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
+
+    _process_stale_success(
+        db,
+        payment,
+        stale_attempt,
+        "new-provider-reference",
+        "evt-late-success-new-reference",
+    )
+
+    outbox.assert_called_once()
+    assert (
+        outbox.call_args.kwargs["payload"]["provider_reference"]
+        == "new-provider-reference"
+    )
+    ledger_posting.assert_not_called()
+
+
+def test_different_stale_attempt_creates_its_own_reconciliation_event(
+    monkeypatch,
+):
+    existing_event = SimpleNamespace(
+        payload={
+            "transaction_id": TRANSACTION_ID,
+            "attempt_reference": "ATT-OTHER",
+            "outcome": "SUCCESS",
+            "provider_reference": "late-success-reference",
+        }
+    )
+    db, payment, stale_attempt, _ = _stale_webhook_session(
+        [existing_event]
+    )
+    _, ledger_posting, outbox = _install_provider_mocks(monkeypatch, [])
+
+    _process_stale_success(
+        db,
+        payment,
+        stale_attempt,
+        "late-success-reference",
+        "evt-late-success-other-attempt",
+    )
+
+    outbox.assert_called_once()
+    assert (
+        outbox.call_args.kwargs["payload"]["attempt_reference"]
+        == stale_attempt.attempt_reference
+    )
+    ledger_posting.assert_not_called()
 
 
 def test_current_webhook_result_uses_existing_confirmation_core(monkeypatch):

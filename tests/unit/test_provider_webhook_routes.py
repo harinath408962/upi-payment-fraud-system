@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import provider_webhooks
+from app.services import provider_processing_service
 from app.services.provider_webhook_receipt_service import (
     ProviderWebhookReceiptConflict,
     ProviderWebhookReceiptResult,
@@ -192,6 +193,88 @@ def test_valid_signature_registers_receipt_and_confirms_exact_attempt(
     archive.assert_called_once()
     assert archive.call_args.kwargs["raw_body"] == raw_body
     assert archive.call_args.kwargs["signature_verified"] is True
+
+
+def test_stale_success_receipt_is_processed_when_reconciliation_exists(
+    webhook_client,
+    monkeypatch,
+):
+    send, db, confirm, receipts, _ = webhook_client
+    raw_body = _raw_body()
+    stale_attempt = SimpleNamespace(
+        transaction_id=TRANSACTION_ID,
+        attempt_reference=ATTEMPT_REFERENCE,
+        provider_reference="stored-provider-reference",
+        provider_response={"outcome": "FAILED"},
+        response_at=object(),
+    )
+    original_response = stale_attempt.provider_response
+    original_response_at = stale_attempt.response_at
+    payment = SimpleNamespace(
+        transaction_id=TRANSACTION_ID,
+        transaction_status="PENDING",
+    )
+    current_attempt = SimpleNamespace(
+        transaction_id=TRANSACTION_ID,
+        attempt_number=2,
+        attempt_reference="ATT-CURRENT",
+    )
+    existing_event = SimpleNamespace(
+        payload={
+            "transaction_id": TRANSACTION_ID,
+            "attempt_reference": ATTEMPT_REFERENCE,
+            "outcome": "SUCCESS",
+            "provider_reference": _payload()["data"]["provider_reference"],
+            "provider_event_id": "evt-prior-late-success",
+        }
+    )
+
+    payment_result = Mock()
+    payment_result.scalar_one_or_none.return_value = payment
+    stale_attempt_result = Mock()
+    stale_attempt_result.scalar_one_or_none.return_value = stale_attempt
+    current_attempt_result = Mock()
+    current_attempt_result.scalars.return_value.first.return_value = (
+        current_attempt
+    )
+    outbox_result = Mock()
+    outbox_result.scalars.return_value.all.return_value = [existing_event]
+    attempt_lookup_result = Mock()
+    attempt_lookup_result.scalar_one_or_none.return_value = stale_attempt
+    db.execute.side_effect = [
+        attempt_lookup_result,
+        payment_result,
+        stale_attempt_result,
+        current_attempt_result,
+        outbox_result,
+    ]
+
+    create_event = Mock()
+    monkeypatch.setattr(
+        provider_processing_service,
+        "create_outbox_event",
+        create_event,
+    )
+    monkeypatch.setattr(
+        provider_webhooks,
+        "process_provider_webhook_result",
+        provider_processing_service.process_provider_webhook_result,
+    )
+
+    response = send(raw_body, _signed_headers(raw_body))
+
+    assert response["status"] == "PROCESSED"
+    assert response["payment_status"] == "PENDING"
+    assert len(receipts) == 1
+    assert list(receipts.values())[0].processing_status == "PROCESSED"
+    db.commit.assert_called_once_with()
+    db.rollback.assert_not_called()
+    create_event.assert_not_called()
+    confirm.assert_not_called()
+    assert payment.transaction_status == "PENDING"
+    assert stale_attempt.provider_reference == "stored-provider-reference"
+    assert stale_attempt.provider_response is original_response
+    assert stale_attempt.response_at is original_response_at
 
 
 def test_invalid_signature_is_rejected_before_receipt_or_confirmation(

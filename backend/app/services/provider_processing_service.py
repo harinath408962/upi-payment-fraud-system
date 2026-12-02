@@ -302,22 +302,39 @@ def process_provider_webhook_result(
                 409,
             )
 
-        create_outbox_event(
-            db=db,
-            aggregate_type="PAYMENT",
-            aggregate_id=payment.transaction_id,
-            transaction_id=payment.transaction_id,
-            event_type="PAYMENT_LATE_SUCCESS_RECONCILIATION_REQUIRED",
-            payload={
-                "transaction_id": payment.transaction_id,
-                "attempt_reference": attempt.attempt_reference,
-                "attempt_number": attempt.attempt_number,
-                "current_attempt_reference": current_attempt.attempt_reference,
-                "provider_event_id": provider_event_id,
-                "provider_reference": provider_reference,
-                "outcome": outcome,
-            },
+        event_type = "PAYMENT_LATE_SUCCESS_RECONCILIATION_REQUIRED"
+        # The payment lock serializes equivalent reconciliation checks.
+        existing_events = db.execute(
+            select(OutboxEvent).where(
+                OutboxEvent.transaction_id == payment.transaction_id,
+                OutboxEvent.event_type == event_type,
+            ).with_for_update()
+        ).scalars().all()
+        duplicate = any(
+            isinstance(event.payload, dict)
+            and event.payload.get("transaction_id") == payment.transaction_id
+            and event.payload.get("attempt_reference") == attempt.attempt_reference
+            and event.payload.get("outcome") == outcome
+            and event.payload.get("provider_reference") == provider_reference
+            for event in existing_events
         )
+        if not duplicate:
+            create_outbox_event(
+                db=db,
+                aggregate_type="PAYMENT",
+                aggregate_id=payment.transaction_id,
+                transaction_id=payment.transaction_id,
+                event_type=event_type,
+                payload={
+                    "transaction_id": payment.transaction_id,
+                    "attempt_reference": attempt.attempt_reference,
+                    "attempt_number": attempt.attempt_number,
+                    "current_attempt_reference": current_attempt.attempt_reference,
+                    "provider_event_id": provider_event_id,
+                    "provider_reference": provider_reference,
+                    "outcome": outcome,
+                },
+            )
         return payment, True
 
     return (
