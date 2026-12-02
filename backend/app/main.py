@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.db.mongo import initialize_mongodb
+from app.api.routes.analytics import router as analytics_router
 from app.api.routes.refunds import router as refunds_router
 from app.core.config import settings
 from app.api.routes.health import router as health_router
@@ -37,6 +38,7 @@ app = FastAPI(
 )
 
 app.include_router(health_router)
+app.include_router(analytics_router)
 app.include_router(payments_router)
 app.include_router(provider_webhooks_router)
 app.include_router(settlements_router)
