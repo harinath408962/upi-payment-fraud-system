@@ -1,10 +1,16 @@
-from sqlalchemy import BigInteger, Column, DateTime, String, text
+from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, String, text
 
 from app.db.session import Base
 
 
 class Merchant(Base):
     __tablename__ = "merchants"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('ACTIVE', 'INACTIVE', 'SUSPENDED')",
+            name="chk_merchant_status",
+        ),
+    )
 
     merchant_id = Column(BigInteger, primary_key=True, autoincrement=True)
     merchant_name = Column(String(150), nullable=False)

@@ -298,7 +298,7 @@ def _create_entities(
                 PaymentMethod(
                     payment_method_id=method_id,
                     customer_id=customer.customer_id,
-                    method_type=("UPI", "BANK_ACCOUNT", "WALLET")[
+                    method_type=("UPI", "CARD", "WALLET")[
                         profile_rng.randrange(3)
                     ],
                     payment_token=f"SYNTHETIC-TOKEN-{method_id}",

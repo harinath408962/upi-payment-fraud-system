@@ -1,5 +1,6 @@
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     DECIMAL,
@@ -13,6 +14,13 @@ from app.db.session import Base
 
 class LedgerEntry(Base):
     __tablename__ = "ledger_entries"
+    __table_args__ = (
+        CheckConstraint(
+            "entry_type IN ('DEBIT', 'CREDIT')",
+            name="chk_ledger_entry_type",
+        ),
+        CheckConstraint("amount > 0", name="chk_ledger_entry_amount"),
+    )
 
     ledger_entry_id = Column(
         BigInteger,

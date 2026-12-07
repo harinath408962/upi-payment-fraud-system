@@ -2,12 +2,14 @@ from uuid import uuid4
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
     Integer,
     JSON,
     String,
+    UniqueConstraint,
     text
 )
 
@@ -20,6 +22,14 @@ def generate_attempt_reference() -> str:
 
 class PaymentAttempt(Base):
     __tablename__ = "payment_attempts"
+    __table_args__ = (
+        UniqueConstraint(
+            "transaction_id",
+            "attempt_number",
+            name="uq_transaction_attempt",
+        ),
+        CheckConstraint("attempt_number > 0", name="chk_attempt_number"),
+    )
 
     payment_attempt_id = Column(
         BigInteger,

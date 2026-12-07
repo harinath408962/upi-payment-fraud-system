@@ -1,6 +1,7 @@
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     DECIMAL,
@@ -24,6 +25,10 @@ class SettlementItem(Base):
         UniqueConstraint(
             "transaction_id",
             name="uq_settlement_item_transaction"
+        ),
+        CheckConstraint(
+            "allocated_amount > 0",
+            name="chk_allocated_amount",
         ),
     )
 

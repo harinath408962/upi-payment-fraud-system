@@ -1,5 +1,6 @@
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -12,6 +13,17 @@ from app.db.session import Base
 
 class LedgerTransaction(Base):
     __tablename__ = "ledger_transactions"
+    __table_args__ = (
+        CheckConstraint(
+            "(transaction_id IS NOT NULL AND settlement_id IS NULL) OR "
+            "(transaction_id IS NULL AND settlement_id IS NOT NULL)",
+            name="chk_ledger_source",
+        ),
+        CheckConstraint(
+            "posting_type IN ('PAYMENT', 'REFUND', 'SETTLEMENT', 'FEE')",
+            name="chk_ledger_posting_type",
+        ),
+    )
 
     ledger_transaction_id = Column(
         BigInteger,

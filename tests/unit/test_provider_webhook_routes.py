@@ -37,6 +37,21 @@ def _payload(outcome="SUCCESS"):
     }
 
 
+def _refund_payload(outcome="SUCCESS"):
+    return {
+        "provider_event_id": "evt-refund-001",
+        "provider": "RAZORPAY_SIMULATOR",
+        "event_type": "refund.status_updated",
+        "event_timestamp": "2026-06-01T12:00:00Z",
+        "data": {
+            "refund_reference": "REF-001",
+            "provider_reference": "RZP_SIM_REFUND_123",
+            "outcome": outcome,
+            "message": f"Refund {outcome.lower()} at simulated provider",
+        },
+    }
+
+
 def _raw_body(payload=None):
     return json.dumps(
         payload if payload is not None else _payload(),
@@ -118,6 +133,8 @@ def webhook_client(monkeypatch):
         receipt = SimpleNamespace(
             body_sha256=body_sha256,
             processing_status="PROCESSING",
+            aggregate_type=_kwargs.get("aggregate_type"),
+            aggregate_id=_kwargs.get("aggregate_id"),
         )
         receipts[key] = receipt
         return ProviderWebhookReceiptResult("CREATED", receipt)
@@ -193,6 +210,54 @@ def test_valid_signature_registers_receipt_and_confirms_exact_attempt(
     archive.assert_called_once()
     assert archive.call_args.kwargs["raw_body"] == raw_body
     assert archive.call_args.kwargs["signature_verified"] is True
+
+
+def test_refund_webhook_correlates_refund_and_deduplicates(
+    webhook_client,
+    monkeypatch,
+):
+    send, db, payment_confirm, receipts, _archive = webhook_client
+    refund_id = 654
+    refund = SimpleNamespace(
+        refund_id=refund_id,
+        refund_status="SUCCESS",
+    )
+    db.execute.return_value.scalar_one_or_none.return_value = refund
+    refund_confirm = Mock(return_value=refund)
+    monkeypatch.setattr(
+        provider_webhooks,
+        "process_provider_refund_webhook_result",
+        refund_confirm,
+    )
+    raw_body = _raw_body(_refund_payload())
+    headers = _signed_headers(raw_body)
+
+    response = send(raw_body, headers)
+    duplicate = send(raw_body, headers)
+
+    assert response == {
+        "status": "PROCESSED",
+        "provider_event_id": "evt-refund-001",
+        "refund_id": refund_id,
+        "refund_status": "SUCCESS",
+    }
+    assert duplicate == {
+        "status": "DUPLICATE",
+        "provider_event_id": "evt-refund-001",
+        "refund_id": refund_id,
+    }
+    refund_confirm.assert_called_once()
+    assert refund_confirm.call_args.kwargs["refund_id"] == refund_id
+    assert refund_confirm.call_args.kwargs["refund_reference"] == "REF-001"
+    assert refund_confirm.call_args.kwargs["outcome"] == "SUCCESS"
+    assert refund_confirm.call_args.kwargs["provider_response"][
+        "provider_reference"
+    ] == "RZP_SIM_REFUND_123"
+    assert list(receipts.values())[0].aggregate_type == "REFUND"
+    assert list(receipts.values())[0].aggregate_id == refund_id
+    assert db.commit.call_count == 1
+    assert db.rollback.call_count == 1
+    payment_confirm.assert_not_called()
 
 
 def test_stale_success_receipt_is_processed_when_reconciliation_exists(

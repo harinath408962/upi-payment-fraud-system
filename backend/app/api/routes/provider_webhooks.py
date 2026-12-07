@@ -11,11 +11,17 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.payment_attempt import PaymentAttempt
+from app.models.refund import Refund
 from app.schemas.provider_webhook import (
     PaymentWebhookEventData,
     ProviderWebhookEnvelope,
+    RefundWebhookEventData,
 )
 from app.services.payment_service import PaymentServiceError
+from app.services.refund_service import (
+    RefundServiceError,
+    process_provider_refund_webhook_result,
+)
 from app.services.provider_processing_service import (
     process_provider_webhook_result,
 )
@@ -116,13 +122,18 @@ async def receive_provider_webhook(
             detail="Provider webhook payload is invalid",
         ) from error
 
-    if (
-        envelope.event_type != "payment.status_updated"
-        or not isinstance(envelope.data, PaymentWebhookEventData)
-    ):
+    is_payment_event = (
+        envelope.event_type == "payment.status_updated"
+        and isinstance(envelope.data, PaymentWebhookEventData)
+    )
+    is_refund_event = (
+        envelope.event_type == "refund.status_updated"
+        and isinstance(envelope.data, RefundWebhookEventData)
+    )
+    if not is_payment_event and not is_refund_event:
         raise HTTPException(
             status_code=422,
-            detail="Only payment status webhooks are supported",
+            detail="Provider webhook event data does not match its event type",
         )
 
     _archive_raw_event(
@@ -131,19 +142,36 @@ async def receive_provider_webhook(
         raw_body=raw_body,
     )
 
-    attempt = db.execute(
-        select(PaymentAttempt).where(
-            PaymentAttempt.attempt_reference
-            == envelope.data.attempt_reference
-        )
-    ).scalar_one_or_none()
-    if attempt is None:
-        db.rollback()
-        raise HTTPException(
-            status_code=404,
-            detail="Payment attempt not found",
-        )
-    transaction_id = attempt.transaction_id
+    if is_payment_event:
+        data = envelope.data
+        attempt = db.execute(
+            select(PaymentAttempt).where(
+                PaymentAttempt.attempt_reference == data.attempt_reference
+            )
+        ).scalar_one_or_none()
+        if attempt is None:
+            db.rollback()
+            raise HTTPException(
+                status_code=404,
+                detail="Payment attempt not found",
+            )
+        aggregate_type = "PAYMENT"
+        aggregate_id = attempt.transaction_id
+    else:
+        data = envelope.data
+        refund = db.execute(
+            select(Refund).where(
+                Refund.refund_reference == data.refund_reference
+            )
+        ).scalar_one_or_none()
+        if refund is None:
+            db.rollback()
+            raise HTTPException(
+                status_code=404,
+                detail="Refund not found",
+            )
+        aggregate_type = "REFUND"
+        aggregate_id = refund.refund_id
 
     body_sha256 = sha256(raw_body).hexdigest()
     try:
@@ -153,17 +181,20 @@ async def receive_provider_webhook(
             provider_event_id=envelope.provider_event_id,
             body_sha256=body_sha256,
             event_type=envelope.event_type,
-            aggregate_type="PAYMENT",
-            aggregate_id=transaction_id,
+            aggregate_type=aggregate_type,
+            aggregate_id=aggregate_id,
         )
 
         if receipt_result.outcome == "DUPLICATE":
             db.rollback()
-            return {
+            duplicate_response = {
                 "status": "DUPLICATE",
                 "provider_event_id": envelope.provider_event_id,
-                "transaction_id": transaction_id,
             }
+            duplicate_response[
+                "transaction_id" if is_payment_event else "refund_id"
+            ] = aggregate_id
+            return duplicate_response
 
         if receipt_result.outcome == "IN_PROGRESS":
             db.rollback()
@@ -180,25 +211,45 @@ async def receive_provider_webhook(
             "provider_event_id": envelope.provider_event_id,
             "event_type": envelope.event_type,
             "event_timestamp": envelope.event_timestamp.isoformat(),
-            "attempt_reference": envelope.data.attempt_reference,
             "provider_reference": envelope.data.provider_reference,
             "outcome": envelope.data.outcome,
             "message": envelope.data.message,
         }
-        payment, _is_stale = process_provider_webhook_result(
-            db=db,
-            transaction_id=transaction_id,
-            attempt_reference=envelope.data.attempt_reference,
-            outcome=envelope.data.outcome,
-            provider_response=provider_response,
-            provider_event_id=envelope.provider_event_id,
-        )
+        if is_payment_event:
+            provider_response["attempt_reference"] = data.attempt_reference
+            payment, _is_stale = process_provider_webhook_result(
+                db=db,
+                transaction_id=aggregate_id,
+                attempt_reference=data.attempt_reference,
+                outcome=data.outcome,
+                provider_response=provider_response,
+                provider_event_id=envelope.provider_event_id,
+            )
+            final_response = {
+                "status": "PROCESSED",
+                "provider_event_id": envelope.provider_event_id,
+                "transaction_id": payment.transaction_id,
+                "payment_status": payment.transaction_status,
+            }
+        else:
+            provider_response["refund_reference"] = data.refund_reference
+            refund = process_provider_refund_webhook_result(
+                db=db,
+                refund_id=aggregate_id,
+                refund_reference=data.refund_reference,
+                outcome=data.outcome,
+                provider_response=provider_response,
+            )
+            final_response = {
+                "status": "PROCESSED",
+                "provider_event_id": envelope.provider_event_id,
+                "refund_id": refund.refund_id,
+                "refund_status": refund.refund_status,
+            }
         mark_provider_webhook_receipt_processed(
             db,
             receipt_result.receipt,
         )
-        payment_status = payment.transaction_status
-        payment_transaction_id = payment.transaction_id
         db.commit()
     except ProviderWebhookReceiptConflict as error:
         db.rollback()
@@ -206,7 +257,7 @@ async def receive_provider_webhook(
             status_code=409,
             detail="Provider event ID was already used with a different body",
         ) from error
-    except PaymentServiceError as error:
+    except (PaymentServiceError, RefundServiceError) as error:
         db.rollback()
         raise HTTPException(
             status_code=error.status_code,
@@ -216,9 +267,4 @@ async def receive_provider_webhook(
         db.rollback()
         raise
 
-    return {
-        "status": "PROCESSED",
-        "provider_event_id": envelope.provider_event_id,
-        "transaction_id": payment_transaction_id,
-        "payment_status": payment_status,
-    }
+    return final_response

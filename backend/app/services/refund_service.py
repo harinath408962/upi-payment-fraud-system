@@ -512,6 +512,32 @@ def _confirm_refund_core(
     return refund
 
 
+def process_provider_refund_webhook_result(
+    db: Session,
+    refund_id: int,
+    refund_reference: str,
+    outcome: str,
+    provider_response: dict,
+) -> Refund:
+    """Apply a verified provider refund result inside the caller's transaction."""
+    if not isinstance(refund_reference, str) or not refund_reference.strip():
+        raise RefundServiceError("Refund reference is required", 400)
+
+    try:
+        return _confirm_refund_core(
+            db,
+            refund_id,
+            outcome,
+            provider_response,
+            refund_reference=refund_reference,
+        )
+    except IntegrityError as error:
+        raise RefundServiceError(
+            "Provider refund result conflicts with an existing record",
+            409,
+        ) from error
+
+
 def confirm_refund(
     db: Session,
     refund_id: int,

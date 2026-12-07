@@ -1,5 +1,6 @@
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     DECIMAL,
@@ -13,6 +14,17 @@ from app.db.session import Base
 
 class Settlement(Base):
     __tablename__ = "settlements"
+    __table_args__ = (
+        CheckConstraint(
+            "gross_amount >= 0 AND net_amount >= 0 AND "
+            "net_amount = gross_amount + adjustment_amount",
+            name="chk_settlement_amounts",
+        ),
+        CheckConstraint(
+            "settlement_status IN ('CREATED', 'PROCESSING', 'SETTLED', 'FAILED')",
+            name="chk_settlement_status",
+        ),
+    )
 
     settlement_id = Column(
         BigInteger,

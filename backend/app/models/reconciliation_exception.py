@@ -1,5 +1,6 @@
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     DECIMAL,
@@ -13,6 +14,12 @@ from app.db.session import Base
 
 class ReconciliationException(Base):
     __tablename__ = "reconciliation_exceptions"
+    __table_args__ = (
+        CheckConstraint(
+            "resolution_status IN ('OPEN', 'INVESTIGATING', 'RESOLVED')",
+            name="chk_exception_status",
+        ),
+    )
 
     exception_id = Column(
         BigInteger,

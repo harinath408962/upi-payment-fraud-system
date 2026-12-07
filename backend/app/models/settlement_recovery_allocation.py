@@ -1,6 +1,7 @@
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     DECIMAL,
@@ -25,6 +26,10 @@ class SettlementRecoveryAllocation(Base):
         Index(
             "idx_recovery_allocation_recovery",
             "recovery_id",
+        ),
+        CheckConstraint(
+            "allocated_amount > 0",
+            name="chk_recovery_allocation_amount",
         ),
     )
 
