@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101b2c">
+    <title>Sign in | UPI Operations</title>
+    <link rel="stylesheet" href="/static/dashboard.css">
+    <script src="/static/signin.js" defer></script>
+  </head>
+  <body class="signin-page">
+    <header class="topbar signin-topbar">
+      <a class="brand" href="/signin" aria-label="UPI Operations sign in">
+        <span class="brand-mark" aria-hidden="true">U</span>
+        <span>
+          <span class="brand-name">UPI Operations</span>
+          <span class="brand-caption">Payment and fraud intelligence</span>
+        </span>
+      </a>
+      <span class="environment-label">Secure workspace</span>
+    </header>
+
+    <main class="signin-shell">
+      <section class="signin-story" aria-labelledby="signin-story-title">
+        <p class="eyebrow">PAYMENT OPERATIONS · ROLE 3</p>
+        <h1 id="signin-story-title">Clarity across every transaction.</h1>
+        <p class="signin-story-copy">
+          Review payment activity, refunds, settlements, reconciliation, and
+          ledger summaries in one workspace.
+        </p>
+        <div class="signin-feature-list" aria-label="Workspace features">
+          <div><span class="signin-feature-icon" aria-hidden="true">↗</span><span>Payment lifecycle visibility</span></div>
+          <div><span class="signin-feature-icon" aria-hidden="true">⇄</span><span>Settlement and ledger oversight</span></div>
+          <div><span class="signin-feature-icon" aria-hidden="true">⌁</span><span>Analytics-only fraud insights</span></div>
+        </div>
+        <p class="signin-security-note">
+          Fraud predictions are a synthetic demonstration and never control
+          payment authorization.
+        </p>
+      </section>
+
+      <section class="signin-card" aria-labelledby="signin-title">
+        <div class="signin-card-heading">
+          <span class="signin-lock-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false">
+              <path d="M7.5 10V7.5a4.5 4.5 0 0 1 9 0V10M6 10h12v10H6zM12 14v2" />
+            </svg>
+          </span>
+          <div>
+            <p class="panel-kicker">OPERATOR ACCESS</p>
+            <h2 id="signin-title">Welcome back</h2>
+            <p>Sign in to open your payment operations workspace.</p>
+          </div>
+        </div>
+
+        <form id="signin-form" class="signin-form" novalidate>
+          <label for="signin-username">
+            <span>Email or username</span>
+            <input
+              id="signin-username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              maxlength="150"
+              placeholder="Enter your username"
+              required
+            >
+          </label>
+
+          <label for="signin-password">
+            <span>Password</span>
+            <span class="password-field">
+              <input
+                id="signin-password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                maxlength="1024"
+                placeholder="Enter your password"
+                required
+              >
+              <button
+                id="toggle-password"
+                class="password-toggle"
+                type="button"
+                aria-label="Show password"
+                aria-pressed="false"
+              >Show</button>
+            </span>
+          </label>
+
+          <p id="signin-message" class="signin-message" role="status" aria-live="polite">
+            Checking your sign-in session…
+          </p>
+
+          <button id="signin-button" class="button button-primary signin-button" type="submit" disabled>
+            <span id="signin-button-label">Sign in</span>
+            <span class="signin-button-arrow" aria-hidden="true">→</span>
+          </button>
+        </form>
+
+        <p class="signin-card-footer">
+          Access is managed by your project operator. Credentials are not stored
+          in this page.
+        </p>
+      </section>
+    </main>
+    <footer class="signin-footer">UPI Payment and Fraud Detection System</footer>
+  </body>
+</html>

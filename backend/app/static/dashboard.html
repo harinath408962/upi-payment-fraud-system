@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#101b2c">
+    <meta name="dashboard-auth-enabled" content="true">
     <title>Payment analytics | UPI</title>
     <link rel="stylesheet" href="/static/dashboard.css">
     <script src="/static/dashboard.js" defer></script>
@@ -17,12 +18,31 @@
           <span class="brand-caption">Payments intelligence</span>
         </span>
       </a>
-      <span class="environment-label">Analytics</span>
+      <div class="topbar-actions">
+        <span id="session-username" class="session-username" aria-live="polite">Verifying session</span>
+        <button id="sign-out-button" class="sign-out-button" type="button">Sign out</button>
+      </div>
     </header>
 
-    <main class="page-shell">
+    <div class="workspace-layout">
+      <aside class="sidebar" aria-label="Dashboard navigation">
+        <p class="sidebar-label">WORKSPACE</p>
+        <nav class="sidebar-nav">
+          <a href="#overview">Overview</a>
+          <a href="#payments-panel">Payments</a>
+          <a href="#refunds-panel">Refunds</a>
+          <a href="#settlements-panel">Settlements</a>
+          <a href="#reconciliation-panel">Reconciliation</a>
+          <a href="#ledger-panel">Ledger</a>
+          <a href="#fraud-insights-section">ML fraud insights</a>
+        </nav>
+        <p class="sidebar-note">Read-only analytics<br>Payment decisions stay in the payment workflow.</p>
+      </aside>
+
+      <main class="page-shell">
       <section class="page-heading" aria-labelledby="page-title">
         <div>
+          <span id="overview" class="section-anchor" aria-hidden="true"></span>
           <p class="eyebrow">ROLE 3 · OVERVIEW</p>
           <h1 id="page-title">Payment analytics</h1>
           <p class="page-description">
@@ -59,7 +79,7 @@
       </section>
 
       <div id="dashboard-content" class="dashboard-grid" hidden>
-        <section class="panel panel-payments" aria-labelledby="payments-title">
+        <section id="payments-panel" class="panel panel-payments" aria-labelledby="payments-title">
           <div class="panel-heading">
             <div>
               <p class="panel-kicker">PAYMENTS</p>
@@ -83,11 +103,12 @@
           </div>
           <div class="metric-block">
             <h3>Payment status</h3>
+            <div id="payment-status-chart" class="status-chart" role="img" aria-label="Payment status distribution"></div>
             <ul id="payment-statuses" class="status-list"></ul>
           </div>
         </section>
 
-        <section class="panel" aria-labelledby="refunds-title">
+        <section id="refunds-panel" class="panel" aria-labelledby="refunds-title">
           <div class="panel-heading">
             <div>
               <p class="panel-kicker">REFUNDS</p>
@@ -107,11 +128,12 @@
           </div>
           <div class="metric-block">
             <h3>Refund status</h3>
+            <div id="refund-status-chart" class="status-chart" role="img" aria-label="Refund status distribution"></div>
             <ul id="refund-statuses" class="status-list"></ul>
           </div>
         </section>
 
-        <section class="panel" aria-labelledby="settlements-title">
+        <section id="settlements-panel" class="panel" aria-labelledby="settlements-title">
           <div class="panel-heading">
             <div>
               <p class="panel-kicker">SETTLEMENTS</p>
@@ -137,11 +159,12 @@
           </div>
           <div class="metric-block">
             <h3>Settlement status</h3>
+            <div id="settlement-status-chart" class="status-chart" role="img" aria-label="Settlement status distribution"></div>
             <ul id="settlement-statuses" class="status-list"></ul>
           </div>
         </section>
 
-        <section class="panel panel-reconciliation" aria-labelledby="reconciliation-title">
+        <section id="reconciliation-panel" class="panel panel-reconciliation" aria-labelledby="reconciliation-title">
           <div class="panel-heading">
             <div>
               <p class="panel-kicker">RECONCILIATION</p>
@@ -165,7 +188,7 @@
           </div>
         </section>
 
-        <section class="panel panel-ledger" aria-labelledby="ledger-title">
+        <section id="ledger-panel" class="panel panel-ledger" aria-labelledby="ledger-title">
           <div class="panel-heading">
             <div>
               <p class="panel-kicker">LEDGER</p>
@@ -271,6 +294,10 @@
               </dd>
             </div>
             <div class="fraud-metric-card">
+              <dt class="metric-label">Model</dt>
+              <dd class="fraud-metric-value fraud-metric-mono" id="fraud-result-model-name">—</dd>
+            </div>
+            <div class="fraud-metric-card">
               <dt class="metric-label">Model version</dt>
               <dd class="fraud-metric-value fraud-metric-mono" id="fraud-result-model-version">—</dd>
             </div>
@@ -279,6 +306,7 @@
               <dd class="fraud-metric-value fraud-metric-mono" id="fraud-prediction-timestamp">—</dd>
             </div>
           </dl>
+          <p id="fraud-result-disclaimer" class="fraud-result-disclaimer"></p>
         </div>
       </section>
 
@@ -286,6 +314,7 @@
         Amounts are shown separately by currency. Date filters include both
         selected dates.
       </footer>
-    </main>
+      </main>
+    </div>
   </body>
 </html>

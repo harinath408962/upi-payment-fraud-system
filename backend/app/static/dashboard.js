@@ -6,6 +6,11 @@ const statusBanner = document.getElementById("dashboard-status");
 const emptyState = document.getElementById("empty-state");
 const dashboardContent = document.getElementById("dashboard-content");
 const applyButton = filterForm.querySelector('button[type="submit"]');
+const sessionUsername = document.getElementById("session-username");
+const signOutButton = document.getElementById("sign-out-button");
+const dashboardAuthEnabled =
+  document.querySelector('meta[name="dashboard-auth-enabled"]')?.content !== "false";
+let analyticsRequestId = 0;
 
 function setStatus(message, state = "") {
   statusBanner.textContent = message;
@@ -68,6 +73,34 @@ function renderCurrencyList(element, amounts) {
 
 function statusDotClass(status) {
   return `status-dot-${status.toLowerCase().replaceAll("_", "-")}`;
+}
+
+function renderStatusChart(element, statuses, label) {
+  element.replaceChildren();
+  const rows = Object.entries(statuses ?? []).map(([status, value]) => [
+    status,
+    Number(value) || 0,
+  ]);
+  const total = rows.reduce((sum, [, count]) => sum + count, 0);
+  if (total <= 0) {
+    element.classList.add("is-empty");
+    element.setAttribute("aria-label", `${label}: no status activity`);
+    return;
+  }
+
+  element.classList.remove("is-empty");
+  element.setAttribute(
+    "aria-label",
+    `${label}: ${rows.filter(([, count]) => count > 0).map(([status, count]) => `${status.replaceAll("_", " ")} ${formatCount(count)}`).join(", ")}`,
+  );
+  for (const [status, count] of rows) {
+    if (count <= 0) continue;
+    const segment = document.createElement("span");
+    segment.className = `status-chart-segment ${statusDotClass(status)}`;
+    segment.style.flexBasis = `${(count / total) * 100}%`;
+    segment.setAttribute("aria-hidden", "true");
+    element.append(segment);
+  }
 }
 
 function renderStatusList(element, statuses) {
@@ -157,6 +190,11 @@ function renderAnalytics(data) {
     document.getElementById("payment-statuses"),
     data.payments.counts_by_status,
   );
+  renderStatusChart(
+    document.getElementById("payment-status-chart"),
+    data.payments.counts_by_status,
+    "Payment status distribution",
+  );
 
   document.getElementById("refund-count").textContent = formatCount(
     data.refunds.total_count,
@@ -168,6 +206,11 @@ function renderAnalytics(data) {
   renderStatusList(
     document.getElementById("refund-statuses"),
     data.refunds.counts_by_status,
+  );
+  renderStatusChart(
+    document.getElementById("refund-status-chart"),
+    data.refunds.counts_by_status,
+    "Refund status distribution",
   );
 
   document.getElementById("settlement-count").textContent = formatCount(
@@ -184,6 +227,11 @@ function renderAnalytics(data) {
   renderStatusList(
     document.getElementById("settlement-statuses"),
     data.settlements.counts_by_status,
+  );
+  renderStatusChart(
+    document.getElementById("settlement-status-chart"),
+    data.settlements.counts_by_status,
+    "Settlement status distribution",
   );
 
   document.getElementById("reconciliation-matched").textContent = formatCount(
@@ -206,9 +254,12 @@ function errorMessageFromResponse(payload, status) {
 }
 
 async function loadAnalytics() {
+  const requestId = ++analyticsRequestId;
   const startDate = startDateInput.value;
   const endDate = endDateInput.value;
   if (startDate && endDate && startDate > endDate) {
+    applyButton.disabled = false;
+    resetButton.disabled = false;
     emptyState.hidden = true;
     dashboardContent.hidden = true;
     setStatus("The start date must be on or before the end date.", "error");
@@ -232,12 +283,14 @@ async function loadAnalytics() {
       headers: { Accept: "application/json" },
       cache: "no-store",
     });
+    if (requestId !== analyticsRequestId) return;
     let data;
     try {
       data = await response.json();
     } catch {
       throw new Error(`Analytics request failed (HTTP ${response.status}).`);
     }
+    if (requestId !== analyticsRequestId) return;
     if (!response.ok) {
       throw new Error(errorMessageFromResponse(data, response.status));
     }
@@ -251,6 +304,7 @@ async function loadAnalytics() {
       setStatus("");
     }
   } catch (error) {
+    if (requestId !== analyticsRequestId) return;
     emptyState.hidden = true;
     dashboardContent.hidden = true;
     setStatus(
@@ -258,8 +312,10 @@ async function loadAnalytics() {
       "error",
     );
   } finally {
-    applyButton.disabled = false;
-    resetButton.disabled = false;
+    if (requestId === analyticsRequestId) {
+      applyButton.disabled = false;
+      resetButton.disabled = false;
+    }
   }
 }
 
@@ -274,7 +330,67 @@ resetButton.addEventListener("click", () => {
   loadAnalytics();
 });
 
-loadAnalytics();
+async function initializeDashboard() {
+  if (!dashboardAuthEnabled) {
+    sessionUsername.textContent = "Local demo mode";
+    signOutButton.hidden = true;
+    setStatus("Loading payment analytics…", "loading");
+    loadAnalytics();
+    return;
+  }
+
+  setStatus("Checking your sign-in session…", "loading");
+  try {
+    const response = await fetch("/auth/session", {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (response.status === 401) {
+      window.location.replace("/signin?next=%2Fdashboard");
+      return;
+    }
+    if (!response.ok) {
+      throw new Error(`Session check failed (HTTP ${response.status}).`);
+    }
+    const session = await response.json();
+    if (session?.authenticated !== true || typeof session.username !== "string") {
+      window.location.replace("/signin?next=%2Fdashboard");
+      return;
+    }
+    sessionUsername.textContent = session.username;
+    loadAnalytics();
+  } catch (error) {
+    setStatus(
+      error instanceof Error ? error.message : "Unable to verify your session.",
+      "error",
+    );
+  }
+}
+
+signOutButton.addEventListener("click", async () => {
+  signOutButton.disabled = true;
+  try {
+    const response = await fetch("/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new Error(`Sign-out failed (HTTP ${response.status}).`);
+    }
+    window.location.replace("/signin");
+  } catch (error) {
+    signOutButton.disabled = false;
+    setStatus(
+      error instanceof Error ? error.message : "Unable to sign out.",
+      "error",
+    );
+  }
+});
+
+initializeDashboard();
 
 const fraudForm = document.getElementById("fraud-predict-form");
 const fraudTransactionInput = document.getElementById("fraud-transaction-id");
@@ -289,7 +405,9 @@ const fraudRiskCategoryEl = document.getElementById("fraud-risk-category");
 const fraudModelVersionEl = document.getElementById(
   "fraud-result-model-version",
 );
+const fraudModelNameEl = document.getElementById("fraud-result-model-name");
 const fraudTimestampEl = document.getElementById("fraud-prediction-timestamp");
+const fraudDisclaimerEl = document.getElementById("fraud-result-disclaimer");
 
 const FRAUD_INITIAL_STATUS =
   "Enter a transaction ID and model version, then click Predict.";
@@ -393,9 +511,20 @@ function renderFraudPrediction(data) {
   fraudModelVersionEl.textContent = data.model_version
     ? String(data.model_version)
     : "—";
+  fraudModelNameEl.textContent = data.model_name
+    ? String(data.model_name)
+    : "—";
   fraudTimestampEl.textContent = formatPredictionTimestamp(
     data.prediction_timestamp,
   );
+  const calibrationNote = data.probability_is_calibrated
+    ? "The probability is marked as calibrated."
+    : "The probability is not calibrated.";
+  fraudDisclaimerEl.textContent = [
+    data.disclaimer ? String(data.disclaimer) : "Synthetic demonstration model.",
+    calibrationNote,
+    "This result is analytics-only and does not affect payment authorization.",
+  ].join(" ");
   fraudResult.hidden = false;
 }
 
@@ -403,6 +532,7 @@ function resetFraudInsights() {
   fraudTransactionInput.value = "";
   fraudModelVersionInput.value = "";
   fraudResult.hidden = true;
+  fraudDisclaimerEl.textContent = "";
   setFraudStatus(FRAUD_INITIAL_STATUS);
 }
 
@@ -428,6 +558,13 @@ async function runFraudPrediction() {
   if (!modelVersion) {
     fraudResult.hidden = true;
     setFraudStatus("Enter a Model version (e.g. 1.0.0).", "error");
+    fraudModelVersionInput.focus();
+    return;
+  }
+
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/.test(modelVersion)) {
+    fraudResult.hidden = true;
+    setFraudStatus("Enter a semantic model version such as 1.0.0.", "error");
     fraudModelVersionInput.focus();
     return;
   }
@@ -474,6 +611,13 @@ async function runFraudPrediction() {
       throw new Error(
         "Received an invalid fraud probability from the prediction API.",
       );
+    }
+
+    if (
+      payload.is_synthetic_demonstration !== true ||
+      typeof payload.probability_is_calibrated !== "boolean"
+    ) {
+      throw new Error("Prediction metadata is missing or invalid.");
     }
 
     renderFraudPrediction(payload);

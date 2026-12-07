@@ -2,12 +2,14 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import TypeAlias
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.core.dashboard_auth import require_dashboard_session
+from app.core.config import settings
 from app.models.payment_transaction import PaymentTransaction
 from app.services.analytics_service import (
     AnalyticsCurrencyError,
@@ -28,7 +30,16 @@ from app.services.fraud_prediction_service import (
 )
 
 
-router = APIRouter(prefix="/analytics", tags=["Analytics"])
+def require_dashboard_access(request: Request) -> None:
+    if settings.DASHBOARD_AUTH_ENABLED:
+        require_dashboard_session(request)
+
+
+router = APIRouter(
+    prefix="/analytics",
+    tags=["Analytics"],
+    dependencies=[Depends(require_dashboard_access)],
+)
 
 DateRange: TypeAlias = tuple[datetime | None, datetime | None]
 
