@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101b2c">
+    <meta name="dashboard-auth-enabled" content="true">
+    <title>Payment analytics | UPI</title>
+    <link rel="stylesheet" href="/static/dashboard.css">
+    <script src="/static/dashboard.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/dashboard" aria-label="UPI analytics home">
+        <span class="brand-mark" aria-hidden="true">U</span>
+        <span>
+          <span class="brand-name">UPI Operations</span>
+          <span class="brand-caption">Payments intelligence</span>
+        </span>
+      </a>
+      <div class="topbar-actions">
+        <span id="session-username" class="session-username" aria-live="polite">Verifying session</span>
+        <button id="sign-out-button" class="sign-out-button" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <div class="workspace-layout">
+      <aside class="sidebar" aria-label="Dashboard navigation">
+        <p class="sidebar-label">WORKSPACE</p>
+        <nav class="sidebar-nav">
+          <a href="#overview">Overview</a>
+          <a href="#payments-panel">Payments</a>
+          <a href="#refunds-panel">Refunds</a>
+          <a href="#settlements-panel">Settlements</a>
+          <a href="#reconciliation-panel">Reconciliation</a>
+          <a href="#ledger-panel">Ledger</a>
+          <a href="#fraud-insights-section">ML fraud insights</a>
+        </nav>
+        <p class="sidebar-note">Read-only analytics<br>Payment decisions stay in the payment workflow.</p>
+      </aside>
+
+      <main class="page-shell">
+      <section class="page-heading" aria-labelledby="page-title">
+        <div>
+          <span id="overview" class="section-anchor" aria-hidden="true"></span>
+          <p class="eyebrow">ROLE 3 · OVERVIEW</p>
+          <h1 id="page-title">Payment analytics</h1>
+          <p class="page-description">
+            Monitor payments, refunds, settlements, reconciliation, and ledger
+            activity.
+          </p>
+        </div>
+        <form id="date-filter" class="date-filter">
+          <label>
+            <span>From</span>
+            <input id="start-date" name="start_date" type="date">
+          </label>
+          <label>
+            <span>To</span>
+            <input id="end-date" name="end_date" type="date">
+          </label>
+          <div class="filter-actions">
+            <button class="button button-primary" type="submit">Apply</button>
+            <button class="button button-secondary" id="reset-dates" type="button">
+              Reset
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <p id="dashboard-status" class="status-banner" role="status" aria-live="polite">
+        Loading analytics…
+      </p>
+
+      <section id="empty-state" class="empty-state" hidden>
+        <span class="empty-icon" aria-hidden="true">—</span>
+        <h2>No analytics for this range</h2>
+        <p>Try a different date range or clear the filters.</p>
+      </section>
+
+      <div id="dashboard-content" class="dashboard-grid" hidden>
+        <section id="payments-panel" class="panel panel-payments" aria-labelledby="payments-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">PAYMENTS</p>
+              <h2 id="payments-title">Payment volume</h2>
+            </div>
+            <span class="panel-icon" aria-hidden="true">↗</span>
+          </div>
+          <div class="metric-row">
+            <div>
+              <span class="metric-label">Transactions</span>
+              <strong class="metric-value" id="payment-count">0</strong>
+            </div>
+            <div class="metric-aside">
+              <span class="metric-label">Success rate</span>
+              <strong class="metric-value metric-value-small" id="payment-success-rate">0%</strong>
+            </div>
+          </div>
+          <div class="metric-block">
+            <h3>Total amount</h3>
+            <ul id="payment-amounts" class="value-list"></ul>
+          </div>
+          <div class="metric-block">
+            <h3>Payment status</h3>
+            <div id="payment-status-chart" class="status-chart" role="img" aria-label="Payment status distribution"></div>
+            <ul id="payment-statuses" class="status-list"></ul>
+          </div>
+        </section>
+
+        <section id="refunds-panel" class="panel" aria-labelledby="refunds-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">REFUNDS</p>
+              <h2 id="refunds-title">Refund summary</h2>
+            </div>
+            <span class="panel-icon panel-icon-violet" aria-hidden="true">↩</span>
+          </div>
+          <div class="metric-row">
+            <div>
+              <span class="metric-label">Refunds</span>
+              <strong class="metric-value" id="refund-count">0</strong>
+            </div>
+          </div>
+          <div class="metric-block">
+            <h3>Amount by currency</h3>
+            <ul id="refund-amounts" class="value-list"></ul>
+          </div>
+          <div class="metric-block">
+            <h3>Refund status</h3>
+            <div id="refund-status-chart" class="status-chart" role="img" aria-label="Refund status distribution"></div>
+            <ul id="refund-statuses" class="status-list"></ul>
+          </div>
+        </section>
+
+        <section id="settlements-panel" class="panel" aria-labelledby="settlements-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">SETTLEMENTS</p>
+              <h2 id="settlements-title">Settlement summary</h2>
+            </div>
+            <span class="panel-icon panel-icon-amber" aria-hidden="true">⇄</span>
+          </div>
+          <div class="metric-row">
+            <div>
+              <span class="metric-label">Batches</span>
+              <strong class="metric-value" id="settlement-count">0</strong>
+            </div>
+          </div>
+          <div class="amount-columns">
+            <div class="metric-block">
+              <h3>Gross amount</h3>
+              <ul id="settlement-gross" class="value-list"></ul>
+            </div>
+            <div class="metric-block">
+              <h3>Net amount</h3>
+              <ul id="settlement-net" class="value-list"></ul>
+            </div>
+          </div>
+          <div class="metric-block">
+            <h3>Settlement status</h3>
+            <div id="settlement-status-chart" class="status-chart" role="img" aria-label="Settlement status distribution"></div>
+            <ul id="settlement-statuses" class="status-list"></ul>
+          </div>
+        </section>
+
+        <section id="reconciliation-panel" class="panel panel-reconciliation" aria-labelledby="reconciliation-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">RECONCILIATION</p>
+              <h2 id="reconciliation-title">Payout matching</h2>
+            </div>
+            <span class="panel-icon panel-icon-green" aria-hidden="true">✓</span>
+          </div>
+          <div class="reconciliation-grid">
+            <div class="reconciliation-stat">
+              <span class="metric-label">Matched runs</span>
+              <strong id="reconciliation-matched">0</strong>
+            </div>
+            <div class="reconciliation-stat">
+              <span class="metric-label">Mismatched runs</span>
+              <strong id="reconciliation-mismatched">0</strong>
+            </div>
+            <div class="reconciliation-stat reconciliation-stat-open">
+              <span class="metric-label">Open exceptions</span>
+              <strong id="reconciliation-open">0</strong>
+            </div>
+          </div>
+        </section>
+
+        <section id="ledger-panel" class="panel panel-ledger" aria-labelledby="ledger-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">LEDGER</p>
+              <h2 id="ledger-title">Debit and credit totals</h2>
+            </div>
+            <span class="panel-icon panel-icon-blue" aria-hidden="true">≋</span>
+          </div>
+          <div id="ledger-totals" class="ledger-list"></div>
+        </section>
+      </div>
+
+      <section
+        id="fraud-insights-section"
+        class="panel panel-fraud-insights"
+        aria-labelledby="fraud-insights-title"
+      >
+        <div class="panel-heading">
+          <div>
+            <p class="panel-kicker">SYNTHETIC ML · READ-ONLY</p>
+            <h2 id="fraud-insights-title">ML Fraud Insights</h2>
+          </div>
+          <span class="panel-icon panel-icon-amber" aria-hidden="true">◈</span>
+        </div>
+
+        <p class="fraud-disclaimer" role="note">
+          Synthetic demonstration model — predictions are based on synthetic
+          training labels and are not calibrated real-world fraud probabilities.
+          These predictions must not influence payment authorization or financial
+          decisions.
+        </p>
+
+        <form id="fraud-predict-form" class="fraud-form" novalidate>
+          <label for="fraud-transaction-id">
+            <span>Transaction ID</span>
+            <input
+              id="fraud-transaction-id"
+              name="transaction_id"
+              type="number"
+              min="1"
+              step="1"
+              inputmode="numeric"
+              placeholder="e.g. 917"
+              required
+            >
+          </label>
+          <label for="fraud-model-version">
+            <span>Model version</span>
+            <input
+              id="fraud-model-version"
+              name="model_version"
+              type="text"
+              placeholder="e.g. 1.0.0"
+              autocomplete="off"
+              required
+            >
+          </label>
+          <div class="fraud-form-actions">
+            <button
+              id="fraud-predict-button"
+              class="button button-primary"
+              type="submit"
+            >
+              Predict
+            </button>
+            <button
+              id="fraud-reset-button"
+              class="button button-secondary"
+              type="button"
+            >
+              Clear
+            </button>
+          </div>
+        </form>
+
+        <p
+          id="fraud-predict-status"
+          class="fraud-status"
+          role="status"
+          aria-live="polite"
+        >
+          Enter a transaction ID and model version, then click Predict.
+        </p>
+
+        <div
+          id="fraud-result"
+          class="fraud-result"
+          aria-live="polite"
+          hidden
+        >
+          <dl class="fraud-metrics-grid">
+            <div class="fraud-metric-card">
+              <dt class="metric-label">Fraud probability</dt>
+              <dd class="fraud-metric-value" id="fraud-probability">—</dd>
+            </div>
+            <div class="fraud-metric-card">
+              <dt class="metric-label">Predicted class</dt>
+              <dd class="fraud-metric-value" id="fraud-predicted-class">—</dd>
+            </div>
+            <div class="fraud-metric-card">
+              <dt class="metric-label">Risk category</dt>
+              <dd class="fraud-metric-value">
+                <span id="fraud-risk-category" class="risk-badge">—</span>
+              </dd>
+            </div>
+            <div class="fraud-metric-card">
+              <dt class="metric-label">Model</dt>
+              <dd class="fraud-metric-value fraud-metric-mono" id="fraud-result-model-name">—</dd>
+            </div>
+            <div class="fraud-metric-card">
+              <dt class="metric-label">Model version</dt>
+              <dd class="fraud-metric-value fraud-metric-mono" id="fraud-result-model-version">—</dd>
+            </div>
+            <div class="fraud-metric-card fraud-metric-card-wide">
+              <dt class="metric-label">Prediction timestamp</dt>
+              <dd class="fraud-metric-value fraud-metric-mono" id="fraud-prediction-timestamp">—</dd>
+            </div>
+          </dl>
+          <p id="fraud-result-disclaimer" class="fraud-result-disclaimer"></p>
+        </div>
+      </section>
+
+      <footer class="page-footer">
+        Amounts are shown separately by currency. Date filters include both
+        selected dates.
+      </footer>
+      </main>
+    </div>
+  </body>
+</html>

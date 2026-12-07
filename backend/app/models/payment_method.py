@@ -1,10 +1,28 @@
-from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, String, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    String,
+    text,
+)
 
 from app.db.session import Base
 
 
 class PaymentMethod(Base):
     __tablename__ = "payment_methods"
+    __table_args__ = (
+        CheckConstraint(
+            "method_type IN ('UPI', 'CARD', 'WALLET')",
+            name="chk_payment_method_type",
+        ),
+        CheckConstraint(
+            "status IN ('ACTIVE', 'INACTIVE', 'BLOCKED')",
+            name="chk_payment_method_status",
+        ),
+    )
 
     payment_method_id = Column(
         BigInteger,
@@ -28,4 +46,4 @@ class PaymentMethod(Base):
         DateTime,
         nullable=False,
         server_default=text("CURRENT_TIMESTAMP")
-    )   
+    )

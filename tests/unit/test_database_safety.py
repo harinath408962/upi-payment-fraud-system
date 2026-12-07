@@ -23,4 +23,28 @@ def test_test_database_has_all_schema_tables(db_session):
         """)
     ).scalar_one()
 
-    assert table_count == 17
+    assert table_count == 19
+
+    inbox_table_count = db_session.execute(
+        text("""
+            SELECT COUNT(*)
+            FROM information_schema.tables
+            WHERE table_schema = DATABASE()
+              AND table_type = 'BASE TABLE'
+              AND table_name = 'inbox_events'
+        """)
+    ).scalar_one()
+
+    assert inbox_table_count == 1
+
+    receipt_table_count = db_session.execute(
+        text("""
+            SELECT COUNT(*)
+            FROM information_schema.tables
+            WHERE table_schema = DATABASE()
+              AND table_type = 'BASE TABLE'
+              AND table_name = 'provider_webhook_receipts'
+        """)
+    ).scalar_one()
+
+    assert receipt_table_count == 1

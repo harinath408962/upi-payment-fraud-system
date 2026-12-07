@@ -13,6 +13,7 @@ __pycache__/
 
 # Testing and coverage
 .pytest_cache/
+/pytest-role3-tmp/
 .coverage
 htmlcov/
 
@@ -20,3 +21,6 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Generated ML model artifacts
+/artifacts/fraud_models/

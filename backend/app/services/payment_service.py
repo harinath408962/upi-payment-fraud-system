@@ -3,7 +3,8 @@ from decimal import Decimal
 import hashlib
 import json
 
-
+from app import db
+from app.services.outbox_service import create_outbox_event
 from sqlalchemy.exc import IntegrityError
 
 from app.schemas.payment import PaymentCreate
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.models.merchant import Merchant
 from app.models.customer import Customer
 from app.models.payment_method import PaymentMethod
+from app.models.payment_attempt import PaymentAttempt
 from app.models.payment_transaction import PaymentTransaction
 
 from app.services.ledger_posting_service import post_successful_payment
@@ -176,10 +178,27 @@ def create_payment(
         currency=payment_data.currency,
         transaction_status="CREATED"
     )
-
     db.add(new_payment)
 
     try:
+        db.flush()
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="PAYMENT",
+            aggregate_id=new_payment.transaction_id,
+            transaction_id=new_payment.transaction_id,
+            event_type="PAYMENT_CREATED",
+            payload={
+                "transaction_id": new_payment.transaction_id,
+                "merchant_id": new_payment.merchant_id,
+                "customer_id": new_payment.customer_id,
+                "amount": str(new_payment.amount),
+                "currency": new_payment.currency,
+                "status": new_payment.transaction_status,
+            },
+        )
+
         db.commit()
         db.refresh(new_payment)
         return new_payment
@@ -209,9 +228,9 @@ def create_payment(
 
 
 ALLOWED_PAYMENT_TRANSITIONS = {
-    "CREATED": {"PENDING", "CANCELLED"},
+    "CREATED": {"CANCELLED"},
     "PENDING": {"SUCCESS", "FAILED", "CANCELLED"},
-    "FAILED": {"PENDING"},
+    "FAILED": set(),
     "SUCCESS": set(),
     "CANCELLED": set()
 }
@@ -233,6 +252,46 @@ def update_payment_status(
     if payment is None:
         raise PaymentServiceError("Payment not found", 404)
 
+    latest_attempt = db.execute(
+        select(PaymentAttempt)
+        .where(PaymentAttempt.transaction_id == transaction_id)
+        .order_by(PaymentAttempt.attempt_number.desc())
+        .limit(1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalars().first()
+    if latest_attempt is not None:
+        provider_response = latest_attempt.provider_response
+        response_outcome = (
+            provider_response.get("outcome")
+            if isinstance(provider_response, dict)
+            else None
+        )
+        response_attempt_reference = (
+            provider_response.get("attempt_reference")
+            if isinstance(provider_response, dict)
+            else None
+        )
+        is_resolved_attempt = (
+            isinstance(response_outcome, str)
+            and response_outcome in {"SUCCESS", "FAILED"}
+            and latest_attempt.response_at is not None
+            and isinstance(latest_attempt.attempt_reference, str)
+            and isinstance(latest_attempt.provider_reference, str)
+            and bool(latest_attempt.provider_reference.strip())
+            and (
+                response_attempt_reference is None
+                or response_attempt_reference
+                == latest_attempt.attempt_reference
+            )
+        )
+        if not is_resolved_attempt:
+            db.rollback()
+            raise PaymentServiceError(
+                "Cannot change payment status while a provider attempt is unresolved",
+                409,
+            )
+
     current_status = payment.transaction_status
 
     allowed_statuses = ALLOWED_PAYMENT_TRANSITIONS.get(
@@ -251,6 +310,24 @@ def update_payment_status(
     try:
         if new_status == "SUCCESS":
             post_successful_payment(db, payment)
+
+        if new_status in {"SUCCESS", "FAILED"}:
+            create_outbox_event(
+                db=db,
+                aggregate_type="PAYMENT",
+                aggregate_id=payment.transaction_id,
+                transaction_id=payment.transaction_id,
+                event_type=(
+                    "PAYMENT_SUCCEEDED"
+                    if new_status == "SUCCESS"
+                    else "PAYMENT_FAILED"
+                ),
+                payload={
+                    "transaction_id": payment.transaction_id,
+                    "status": payment.transaction_status,
+                    "source": "MANUAL_STATUS_UPDATE",
+                },
+            )
 
         db.commit()
     except Exception:

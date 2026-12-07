@@ -1,6 +1,7 @@
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     DECIMAL,
@@ -28,6 +29,11 @@ class Refund(Base):
             "idx_refund_transaction_status",
             "transaction_id",
             "refund_status",
+        ),
+        CheckConstraint("amount > 0", name="chk_refund_amount"),
+        CheckConstraint(
+            "refund_status IN ('REQUESTED', 'PROCESSING', 'SUCCESS', 'FAILED')",
+            name="chk_refund_status",
         ),
     )
 

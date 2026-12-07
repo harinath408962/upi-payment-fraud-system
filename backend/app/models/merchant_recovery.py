@@ -1,6 +1,7 @@
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     DECIMAL,
@@ -26,6 +27,15 @@ class MerchantRecovery(Base):
             "idx_recovery_merchant_status",
             "merchant_id",
             "recovery_status",
+        ),
+        CheckConstraint(
+            "recovery_amount > 0 AND recovered_amount >= 0 AND "
+            "recovered_amount <= recovery_amount",
+            name="chk_recovery_amounts",
+        ),
+        CheckConstraint(
+            "recovery_status IN ('OPEN', 'PARTIALLY_RECOVERED', 'RECOVERED')",
+            name="chk_recovery_status",
         ),
     )
 

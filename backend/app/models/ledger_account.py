@@ -1,5 +1,6 @@
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -12,6 +13,24 @@ from app.db.session import Base
 
 class LedgerAccount(Base):
     __tablename__ = "ledger_accounts"
+    __table_args__ = (
+        CheckConstraint(
+            "account_type IN ('CUSTOMER', 'MERCHANT', 'PLATFORM', 'FEE', 'SETTLEMENT')",
+            name="chk_ledger_account_type",
+        ),
+        CheckConstraint(
+            "status IN ('ACTIVE', 'INACTIVE')",
+            name="chk_ledger_account_status",
+        ),
+        CheckConstraint(
+            "account_type <> 'PLATFORM' OR merchant_id IS NULL",
+            name="chk_ledger_platform_merchant_null",
+        ),
+        CheckConstraint(
+            "account_type <> 'MERCHANT' OR merchant_id IS NOT NULL",
+            name="chk_ledger_merchant_id_required",
+        ),
+    )
 
     account_id = Column(
         BigInteger,

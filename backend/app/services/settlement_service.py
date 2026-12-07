@@ -21,6 +21,7 @@ from app.models.settlement_recovery_allocation import (
 from app.services.settlement_posting_service import (
     post_successful_settlement,
 )
+from app.services.outbox_service import create_outbox_event
 
 MAX_AMOUNT = Decimal("9999999999.99")
 ZERO = Decimal("0.00")
@@ -32,6 +33,21 @@ class SettlementServiceError(Exception):
         self.message = message
         self.status_code = status_code
         super().__init__(message)
+
+
+def _settlement_event_payload(settlement: Settlement) -> dict:
+    return {
+        "settlement_id": settlement.settlement_id,
+        "merchant_id": settlement.merchant_id,
+        "settlement_reference": settlement.settlement_reference,
+        "settlement_status": settlement.settlement_status,
+        "gross_amount": format(Decimal(settlement.gross_amount), ".2f"),
+        "adjustment_amount": format(
+            Decimal(settlement.adjustment_amount),
+            ".2f",
+        ),
+        "net_amount": format(Decimal(settlement.net_amount), ".2f"),
+    }
 
 
 def _lock_merchant(db: Session, merchant_id: int) -> Merchant:
@@ -436,6 +452,32 @@ def create_settlement_batch(
         ]
 
         db.add_all(recovery_records)
+        db.flush()
+
+        payload = _settlement_event_payload(settlement)
+        payload["payment_transaction_ids"] = [
+            payment.transaction_id
+            for payment, _ in payment_allocations
+        ]
+        payload["recovery_allocations"] = [
+            {
+                "allocation_id": allocation.allocation_id,
+                "recovery_id": allocation.recovery_id,
+                "allocated_amount": format(
+                    Decimal(allocation.allocated_amount),
+                    ".2f",
+                ),
+            }
+            for allocation in recovery_records
+        ]
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="SETTLEMENT",
+            aggregate_id=settlement.settlement_id,
+            event_type="SETTLEMENT_CREATED",
+            payload=payload,
+        )
 
         db.commit()
         db.refresh(settlement)
@@ -497,7 +539,19 @@ def start_settlement_processing(
                 409,
             )
 
+        previous_status = settlement.settlement_status
         settlement.settlement_status = "PROCESSING"
+
+        payload = _settlement_event_payload(settlement)
+        payload["previous_status"] = previous_status
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="SETTLEMENT",
+            aggregate_id=settlement.settlement_id,
+            event_type="SETTLEMENT_PROCESSING_STARTED",
+            payload=payload,
+        )
 
         db.commit()
         db.refresh(settlement)
@@ -625,6 +679,27 @@ def confirm_settlement(
             # Both operations remain in the same SQL transaction.
             post_successful_settlement(db, settlement)
             _finalize_recovery_allocations(db, settlement)
+
+            db.flush()
+            db.refresh(settlement, attribute_names=["settled_at"])
+
+        event_payload = _settlement_event_payload(settlement)
+        if outcome == "SUCCESS":
+            event_payload["settled_at"] = settlement.settled_at.isoformat(
+                timespec="seconds"
+            )
+
+        create_outbox_event(
+            db=db,
+            aggregate_type="SETTLEMENT",
+            aggregate_id=settlement.settlement_id,
+            event_type=(
+                "SETTLEMENT_SUCCEEDED"
+                if outcome == "SUCCESS"
+                else "SETTLEMENT_FAILED"
+            ),
+            payload=event_payload,
+        )
 
         db.commit()
         db.refresh(settlement)

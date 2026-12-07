@@ -14,6 +14,7 @@ RefundProviderOutcome = Literal[
 
 def simulate_provider_refund_response(
     outcome: RefundProviderOutcome,
+    refund_reference: str,
 ) -> dict:
     """Simulate a refund response without contacting a real provider."""
 
@@ -35,6 +36,7 @@ def simulate_provider_refund_response(
 
     return {
         "provider": "RAZORPAY_SIMULATOR",
+        "refund_reference": refund_reference,
         "provider_reference": provider_reference,
         "outcome": outcome,
         "message": responses[outcome],

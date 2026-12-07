@@ -2,10 +2,12 @@ from sqlalchemy import (
     BigInteger,
     CHAR,
     Column,
+    CheckConstraint,
     DateTime,
     DECIMAL,
     ForeignKey,
     String,
+    UniqueConstraint,
     text
 )
 
@@ -14,6 +16,18 @@ from app.db.session import Base
 
 class PaymentTransaction(Base):
     __tablename__ = "payment_transactions"
+    __table_args__ = (
+        UniqueConstraint(
+            "merchant_id",
+            "idempotency_key",
+            name="uq_merchant_idempotency",
+        ),
+        CheckConstraint("amount > 0", name="chk_transaction_amount"),
+        CheckConstraint(
+            "transaction_status IN ('CREATED', 'PENDING', 'SUCCESS', 'FAILED', 'CANCELLED')",
+            name="chk_transaction_status",
+        ),
+    )
 
     transaction_id = Column(
         BigInteger,

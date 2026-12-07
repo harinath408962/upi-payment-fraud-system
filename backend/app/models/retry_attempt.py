@@ -1,11 +1,13 @@
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
     Integer,
     String,
+    UniqueConstraint,
     text
 )
 
@@ -14,6 +16,18 @@ from app.db.session import Base
 
 class RetryAttempt(Base):
     __tablename__ = "retry_attempts"
+    __table_args__ = (
+        UniqueConstraint(
+            "transaction_id",
+            "retry_number",
+            name="uq_transaction_retry",
+        ),
+        CheckConstraint("retry_number > 0", name="chk_retry_number"),
+        CheckConstraint(
+            "retry_status IN ('REQUESTED', 'COMPLETED', 'FAILED', 'SKIPPED')",
+            name="chk_retry_status",
+        ),
+    )
 
     retry_id = Column(
         BigInteger,

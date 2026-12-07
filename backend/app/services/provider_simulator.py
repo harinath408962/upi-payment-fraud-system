@@ -13,7 +13,8 @@ ProviderOutcome = Literal[
 
 
 def simulate_provider_response(
-    outcome: ProviderOutcome
+    outcome: ProviderOutcome,
+    attempt_reference: str,
 ) -> dict:
 
     responses = {
@@ -31,6 +32,7 @@ def simulate_provider_response(
 
     return {
         "provider": "RAZORPAY_SIMULATOR",
+        "attempt_reference": attempt_reference,
         "provider_reference": provider_reference,
         "outcome": outcome,
         "message": responses[outcome],
