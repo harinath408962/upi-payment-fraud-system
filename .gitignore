@@ -24,3 +24,6 @@ Thumbs.db
 
 # Generated ML model artifacts
 /artifacts/fraud_models/
+
+# Local raw ML datasets
+/data/

@@ -238,6 +238,22 @@ python -c "from app.services.fraud_ml_service import train_and_evaluate_syntheti
 
 The printed version is the value to enter in the dashboard. Model files are written under `artifacts/fraud_models` and are ignored by Git. Do not treat the synthetic labels, probability, predicted class, or risk category as evidence of production fraud accuracy. Prediction is analytics-only and is not connected to payment authorization.
 
+## Real-world credit-card fraud benchmark (ULB)
+
+In addition to the synthetic UPI demonstration model above, the project includes an independent offline benchmark model (`ulb-credit-card-fraud-classifier`) trained on the **ULB European Credit Card Fraud Detection** dataset (`mlg-ulb/creditcardfraud` on Kaggle).
+
+- **Dataset characteristics:** 284,807 credit-card transactions over ~2 days with 31 columns (`Time`, PCA features `V1`–`V28`, `Amount`, and binary target `Class`), 492 fraud rows (`0.1727%`), 0 missing values, and 1,081 exact duplicate rows (1,062 legitimate, 19 fraud).
+- **Storage location:** Place the downloaded CSV at `data/ulb/creditcard.csv` (or configure `ULB_FRAUD_DATASET_PATH`). The `data/` directory is ignored by Git.
+- **Leakage prevention & preprocessing:** Exact duplicates are removed in memory (`283,726` unique rows; `473` fraud, `0.1667%`) before a reproducible stratified 60% / 20% / 20% train/validation/test split. `SimpleImputer` and `StandardScaler` are fitted strictly on the training split inside a `scikit-learn` `Pipeline` with `LogisticRegression(class_weight="balanced")`. The decision threshold is selected on the validation set only, and the test set is evaluated once.
+- **Training and evaluation command** (from the repository root, with `backend` on `PYTHONPATH` or from `backend/`):
+
+```bash
+PYTHONPATH=backend python3 -c "from app.services.ulb_fraud_ml_service import train_and_evaluate_ulb_fraud_model, persist_ulb_fraud_model; result = train_and_evaluate_ulb_fraud_model(); path = persist_ulb_fraud_model(result); print(path); print(result.metadata.test_metrics)"
+```
+
+- **Artifact location:** `artifacts/fraud_models/ulb-credit-card-fraud-classifier/<version>/` (`model.joblib` + `metadata.json` with SHA-256 verification).
+- **Limitations:** This model is trained and evaluated on anonymized European credit-card transactions with PCA features `V1`–`V28`, **not** UPI payment transactions. It is not validated on UPI data, does not replace the synthetic UPI prediction pipeline, and is not connected to live payment authorization.
+
 ## Tests
 
 Run tests only with an isolated test database. `tests/conftest.py` derives `upi_fraud_system_test` from the configured database URL for the default test mode and refuses unsafe targets; dedicated MySQL test mode has additional identity and schema checks. Prepare and verify the test database separately, and never configure it to point at the development or production database.
