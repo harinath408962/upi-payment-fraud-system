@@ -49,7 +49,8 @@ The outbox worker is a separate process. Business changes and their outbox recor
 | Analytics | `backend/app/api/routes/analytics.py` and `backend/app/services/analytics_service.py` |
 | Fraud features and rules | `fraud_feature_service.py` and `fraud_risk_service.py` |
 | Synthetic ML | `synthetic_fraud_dataset.py`, `fraud_ml_service.py`, and `fraud_prediction_service.py` |
-| Dashboard | `backend/app/static/dashboard.html`, `dashboard.css`, and `dashboard.js` |
+| Synthetic payment history | `backend/app/services/synthetic_payment_history.py` |
+| Website, checkout simulator, and dashboard | `backend/app/static/landing.html`, `checkout.html`, `checkout.js`, `dashboard.html`, `dashboard.css`, and `dashboard.js` |
 
 The fraud prediction endpoint is read-only and uses an explicitly selected persisted model version. The rule-based scoring service is separate and does not authorize, reject, or alter payments.
 
@@ -110,7 +111,7 @@ DASHBOARD_AUTH_ENABLED=true
 
 Keep `.env` private. The dashboard session cookie is signed, `HttpOnly`, `SameSite=Strict`, and expires after eight hours. `DASHBOARD_COOKIE_SECURE=true` requires HTTPS; for local HTTP-only development, set it to `false`. With `DASHBOARD_AUTH_ENABLED=true`, the dashboard page and all `/analytics/*` endpoints require sign-in. Existing payment, refund, settlement, webhook, and worker APIs retain their current access behavior.
 
-For a temporary local presentation, set `DASHBOARD_AUTH_ENABLED=false` in `backend/.env`. The browser root `/` and `/dashboard` then serve the dashboard directly, analytics endpoints remain connected to the real configured database and services without a sign-in session, and the sign-in control is skipped. The authentication routes and credential configuration remain available. This mode is for local demonstration only; restore `DASHBOARD_AUTH_ENABLED=true` after the presentation. The default remains enabled.
+For a temporary local presentation, set `DASHBOARD_AUTH_ENABLED=false` in `backend/.env`. The public landing page remains at `/`, while `/dashboard` opens without sign-in and analytics endpoints use the configured database and services. The sign-in control is skipped. This mode is for local demonstration only; restore `DASHBOARD_AUTH_ENABLED=true` after the presentation. The default remains enabled.
 
 ## Install and start the backend
 
@@ -138,9 +139,29 @@ The worker polls pending events and uses retry delays and processing leases. It 
 
 ## Dashboard
 
-With authentication enabled, open [http://127.0.0.1:8000/signin](http://127.0.0.1:8000/signin), sign in with the configured operator credentials, and the browser opens `/dashboard`. For a local presentation with authentication disabled, open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) or `/dashboard` directly. In either mode, the dashboard loads its figures from `/analytics/overview` and sends fraud requests to the prediction API. It does not contain sample transaction totals. Amounts are shown per currency, and the selected date range includes both dates. Sign out is available while authentication is enabled.
+Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) for the public project landing page. Choose **Operator sign in** to sign in and open `/dashboard`; with authentication disabled for a local presentation, `/dashboard` is available directly. The dashboard provides quick date ranges, a rolling six-month payment-volume chart, a CSV report export, and payment, refund, settlement, reconciliation, ledger, and synthetic fraud views. It loads figures from `/analytics/overview`; amounts are shown per currency and selected date ranges include both dates. Dashboard analytics refresh quietly every 15 seconds while the page is visible. Sign out is available while authentication is enabled.
+
+With `DEBUG=true`, open [http://127.0.0.1:8000/checkout](http://127.0.0.1:8000/checkout) to run a local simulated checkout using active demo merchants and payment methods. The page can simulate success, failure, and pending/timeout outcomes; it also demonstrates replaying an identical request with the same idempotency key and confirming a pending result. The demo key is retained in the browser tab's session storage so a retry after a page refresh can reuse it. Analytics refresh on the dashboard after a payment. This is not a UPI, bank, or Razorpay integration and does not move money; never enter real credentials, UPI PINs, or OTPs. The checkout page and demo-options endpoint are disabled when `DEBUG=false`.
 
 The ML Fraud Insights form needs an existing transaction ID and a model version that has been trained and persisted. If no model artifact exists for that version, the API returns an error and the dashboard displays it.
+
+### Generate a synthetic payment history
+
+From the `backend` directory, run:
+
+```powershell
+python -m app.services.synthetic_payment_history
+```
+
+By default this creates 24 INR transactions per month across the current month and the previous five months. Payments use synthetic merchants, customers, and UPI/card/wallet methods, with a mix of successful, failed, pending, and unprocessed outcomes. The generator backdates transaction, attempt, and ledger timestamps so dashboard date filters and the monthly chart show historical activity. It writes through the payment and provider-processing services, so successful payments receive normal ledger postings and outbox events.
+
+The generator is safe to rerun: deterministic idempotency keys make it skip records it already created. Adjust the volume with `--months` (1–24), `--payments-per-month` (1–500), and `--seed`:
+
+```powershell
+python -m app.services.synthetic_payment_history --months 6 --payments-per-month 40
+```
+
+These are synthetic demonstration records, not real customer or payment data. The generator creates its own clearly labeled demo entities in the configured database. Run it only against a local/demo database, then refresh the dashboard. The outbox worker can be running during generation and will deliver the generated events.
 
 ## Demo walkthrough
 
@@ -211,6 +232,8 @@ FastAPI's interactive API documentation is available at `/docs` while the server
 | `GET /signin` | Serve the operator sign-in page |
 | `POST /auth/login`, `GET /auth/session`, `POST /auth/logout` | Start, inspect, and clear the dashboard session |
 | `GET /dashboard` | Serve the dashboard to an authenticated operator |
+| `GET /checkout` | Serve the local checkout simulator when `DEBUG=true` |
+| `GET /payments/demo/options` | List active demo checkout records when `DEBUG=true` |
 | `POST /payments/` | Create an idempotent payment; requires `Idempotency-Key` |
 | `POST /payments/{transaction_id}/process` | Run a payment through the provider simulator |
 | `POST /payments/{transaction_id}/confirm` | Confirm a pending simulated payment result |

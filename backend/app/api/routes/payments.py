@@ -1,9 +1,13 @@
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.core.config import settings
+from app.models.customer import Customer
+from app.models.merchant import Merchant
+from app.models.payment_method import PaymentMethod
 
 from app.schemas.payment import (
     PaymentCreate,
@@ -26,6 +30,59 @@ from app.services.provider_processing_service import (
 
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
+
+
+@router.get("/demo/options")
+def get_demo_checkout_options(db: Session = Depends(get_db)):
+    if not settings.DEBUG:
+        raise HTTPException(
+            status_code=404,
+            detail="The local payment simulator is disabled",
+        )
+
+    merchants = db.execute(
+        select(Merchant)
+        .where(Merchant.status == "ACTIVE")
+        .order_by(Merchant.merchant_name, Merchant.merchant_id)
+    ).scalars().all()
+    customer_methods = db.execute(
+        select(Customer, PaymentMethod)
+        .join(
+            PaymentMethod,
+            PaymentMethod.customer_id == Customer.customer_id,
+        )
+        .where(PaymentMethod.status == "ACTIVE")
+        .order_by(Customer.customer_name, PaymentMethod.method_type)
+    ).all()
+
+    customers_by_id = {}
+    for customer, payment_method in customer_methods:
+        customer_option = customers_by_id.setdefault(
+            customer.customer_id,
+            {
+                "customer_id": customer.customer_id,
+                "customer_name": customer.customer_name,
+                "payment_methods": [],
+            },
+        )
+        customer_option["payment_methods"].append(
+            {
+                "payment_method_id": payment_method.payment_method_id,
+                "method_type": payment_method.method_type,
+                "display_identifier": payment_method.display_identifier,
+            }
+        )
+
+    return {
+        "merchants": [
+            {
+                "merchant_id": merchant.merchant_id,
+                "merchant_name": merchant.merchant_name,
+            }
+            for merchant in merchants
+        ],
+        "customers": list(customers_by_id.values()),
+    }
 
 
 # Create a new payment

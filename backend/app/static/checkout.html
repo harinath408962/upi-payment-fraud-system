@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#183c34">
+    <title>Payment simulator | UPI Operations</title>
+    <link rel="stylesheet" href="/static/dashboard.css?v=3">
+    <script src="/static/checkout.js?v=1" defer></script>
+  </head>
+  <body class="checkout-page">
+    <header class="checkout-header">
+      <a class="landing-brand" href="/" aria-label="UPI Operations home">
+        <span class="landing-brand-mark" aria-hidden="true">U</span>
+        <span><strong>UPI Operations</strong><small>PAYMENT SIMULATOR</small></span>
+      </a>
+      <nav class="checkout-header-actions" aria-label="Payment demo navigation">
+        <a href="/dashboard">Analytics dashboard</a>
+        <span class="local-demo-pill"><i></i> LOCAL DEMO</span>
+      </nav>
+    </header>
+
+    <main class="checkout-shell">
+      <section class="checkout-story">
+        <p class="landing-eyebrow"><span></span> SANDBOX EXPERIENCE · NO MONEY MOVES</p>
+        <h1>Try a payment.<br><em>Follow the data.</em></h1>
+        <p>
+          Submit a simulated UPI, card, or wallet payment and watch the same
+          backend update its payment state, ledger, outbox, and analytics.
+        </p>
+        <ol class="checkout-flow-list">
+          <li><span>1</span><div><strong>Create a payment request</strong><small>A stable idempotency key identifies this operation.</small></div></li>
+          <li><span>2</span><div><strong>Simulate the provider response</strong><small>Try success, failure, or an ambiguous timeout.</small></div></li>
+          <li><span>3</span><div><strong>Inspect the database outcome</strong><small>The dashboard refreshes with the resulting records.</small></div></li>
+        </ol>
+        <p class="checkout-safety-note">
+          This is a local simulator—not a connection to UPI, a bank, or Razorpay.
+          Do not enter real payment credentials, UPI PINs, or OTPs.
+        </p>
+      </section>
+
+      <section class="checkout-card" aria-labelledby="checkout-title">
+        <div class="checkout-card-top">
+          <span class="checkout-card-mark" aria-hidden="true">₹</span>
+          <span class="local-demo-pill"><i></i> SIMULATED</span>
+        </div>
+        <p class="checkout-kicker">DEMO CHECKOUT</p>
+        <h2 id="checkout-title">Pay a merchant</h2>
+        <p class="checkout-intro">Choose demo records, amount, and a test outcome.</p>
+
+        <form id="checkout-form" class="checkout-form">
+          <label for="checkout-merchant">
+            <span>Merchant</span>
+            <select id="checkout-merchant" name="merchant_id" required disabled>
+              <option value="">Loading demo merchants…</option>
+            </select>
+          </label>
+
+          <div class="checkout-fields-row">
+            <label for="checkout-customer">
+              <span>Demo payer</span>
+              <select id="checkout-customer" name="customer_id" required disabled>
+                <option value="">Loading demo payers…</option>
+              </select>
+            </label>
+            <label for="checkout-method">
+              <span>Payment method</span>
+              <select id="checkout-method" name="payment_method_id" required disabled>
+                <option value="">Choose method</option>
+              </select>
+            </label>
+          </div>
+
+          <label for="checkout-amount">
+            <span>Amount</span>
+            <span class="checkout-amount-field">
+              <span>INR</span>
+              <input
+                id="checkout-amount"
+                name="amount"
+                type="number"
+                min="1"
+                max="9999999.99"
+                step="0.01"
+                value="250.00"
+                inputmode="decimal"
+                required
+              >
+            </span>
+          </label>
+
+          <label for="checkout-outcome" class="checkout-test-outcome">
+            <span>Provider result <small>TEST CONTROL</small></span>
+            <select id="checkout-outcome" name="outcome">
+              <option value="SUCCESS">Success — post to ledger</option>
+              <option value="FAILED">Declined — no ledger posting</option>
+              <option value="TIMEOUT">Timeout — leave pending</option>
+              <option value="PENDING">Awaiting confirmation</option>
+            </select>
+          </label>
+
+          <p id="checkout-options-status" class="checkout-message" role="status" aria-live="polite">
+            Loading demo payment options…
+          </p>
+          <button id="checkout-submit" class="checkout-pay-button" type="submit" disabled>
+            <span>Simulate payment</span><span aria-hidden="true">→</span>
+          </button>
+        </form>
+
+        <section id="checkout-receipt" class="checkout-receipt" aria-labelledby="receipt-title" hidden>
+          <div class="receipt-heading">
+            <div>
+              <p class="checkout-kicker">PAYMENT RESULT</p>
+              <h3 id="receipt-title">Transaction details</h3>
+            </div>
+            <span id="receipt-status" class="receipt-status">—</span>
+          </div>
+          <dl class="receipt-details">
+            <div><dt>Transaction ID</dt><dd id="receipt-transaction-id">—</dd></div>
+            <div><dt>Amount</dt><dd id="receipt-amount">—</dd></div>
+            <div class="receipt-idempotency">
+              <dt>Idempotency key <span>Reuse this key to retry this request</span></dt>
+              <dd><code id="receipt-idempotency-key">—</code><button id="copy-idempotency-key" type="button">Copy</button></dd>
+            </div>
+          </dl>
+          <p id="receipt-explanation" class="receipt-explanation" role="status" aria-live="polite"></p>
+          <div class="receipt-actions">
+            <button id="replay-payment" class="button button-secondary" type="button">Replay same request</button>
+            <button id="new-payment" class="button button-primary" type="button">New payment</button>
+          </div>
+          <div id="pending-confirmation" class="pending-confirmation" hidden>
+            <p>This payment is pending. Simulate a later provider confirmation:</p>
+            <button id="confirm-success" class="button button-primary" type="button">Confirm success</button>
+            <button id="confirm-failure" class="button button-secondary" type="button">Confirm failure</button>
+          </div>
+        </section>
+      </section>
+    </main>
+    <footer class="checkout-footer">
+      <span>UPI Operations · Local payment simulator</span>
+      <span>Analytics update automatically after a payment.</span>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#183c34">
+    <meta
+      name="description"
+      content="Explore a local UPI payments operations demo with synthetic payment history, settlement analytics, and ledger monitoring."
+    >
+    <title>UPI Operations | Payment control room</title>
+    <link rel="stylesheet" href="/static/dashboard.css?v=3">
+  </head>
+  <body class="landing-page">
+    <header class="landing-header">
+      <a class="landing-brand" href="/" aria-label="UPI Operations home">
+        <span class="landing-brand-mark" aria-hidden="true">U</span>
+        <span>
+          <strong>UPI Operations</strong>
+          <small>PAYMENTS CONTROL ROOM</small>
+        </span>
+      </a>
+      <nav class="landing-nav" aria-label="Main navigation">
+        <a href="#capabilities">Capabilities</a>
+        <a href="#how-it-works">How it works</a>
+        <a href="/checkout">Try simulator</a>
+        <a class="landing-nav-login" href="/signin">Operator sign in <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="landing-hero">
+        <div class="landing-hero-copy">
+          <p class="landing-eyebrow"><span></span> LOCAL SIMULATION · SYNTHETIC DATA</p>
+          <h1>Every payment.<br><em>In clear view.</em></h1>
+          <p class="landing-lede">
+            A practical operations workspace for following UPI payments from
+            creation through settlement, reconciliation, and ledger posting.
+          </p>
+          <div class="landing-actions">
+            <a class="landing-button landing-button-primary" href="/checkout">
+              Try a demo payment <span aria-hidden="true">→</span>
+            </a>
+            <a class="landing-text-link" href="/signin">Open the dashboard</a>
+            <a class="landing-text-link" href="/docs">Explore the API <span aria-hidden="true">↗</span></a>
+          </div>
+          <div class="landing-proof">
+            <span class="landing-proof-mark" aria-hidden="true">✓</span>
+            <span><strong>Built for traceability</strong><small>Idempotent requests · balanced ledger · reliable events</small></span>
+          </div>
+        </div>
+
+        <div class="landing-preview" aria-label="Illustrative dashboard preview">
+          <div class="preview-topbar">
+            <span class="preview-brand-mark">U</span>
+            <span><strong>Operations overview</strong><small>ILLUSTRATIVE PREVIEW</small></span>
+            <span class="preview-live"><i></i> DEMO</span>
+          </div>
+          <div class="preview-summary">
+            <div><small>PAYMENTS</small><strong>₹ 8.42L</strong><span>Successful volume</span></div>
+            <div><small>SUCCESS RATE</small><strong>96.8%</strong><span>Across sample activity</span></div>
+          </div>
+          <div class="preview-chart">
+            <div class="preview-chart-head"><span>Monthly activity</span><span>Last 6 months</span></div>
+            <div class="preview-bars" aria-hidden="true">
+              <i style="height:34%"></i><i style="height:48%"></i><i style="height:42%"></i>
+              <i style="height:66%"></i><i style="height:57%"></i><i style="height:83%"></i>
+              <i style="height:72%"></i><i style="height:100%"></i>
+            </div>
+            <div class="preview-months"><span>JUL</span><span>AUG</span><span>SEP</span><span>OCT</span><span>NOV</span><span>DEC</span></div>
+          </div>
+          <div class="preview-footer">
+            <span><i class="preview-dot preview-dot-green"></i>Payments</span>
+            <span><i class="preview-dot preview-dot-gold"></i>Ledger balanced</span>
+            <span class="preview-note">Visual preview — sample values</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="landing-trust-strip" aria-label="Project capabilities">
+        <span>PAYMENT LIFECYCLE</span><i></i><span>DOUBLE-ENTRY LEDGER</span><i></i>
+        <span>SETTLEMENTS</span><i></i><span>RECONCILIATION</span><i></i><span>EVENT OUTBOX</span>
+      </section>
+
+      <section id="capabilities" class="landing-section">
+        <div class="landing-section-heading">
+          <p class="landing-eyebrow">ONE WORKSPACE · CONNECTED OPERATIONS</p>
+          <h2>From transaction to trustworthy totals.</h2>
+          <p>Follow the financial lifecycle and inspect each operational layer in one place.</p>
+        </div>
+        <div class="landing-feature-grid">
+          <article class="landing-feature-card">
+            <span class="feature-index">01</span><span class="feature-icon feature-icon-green" aria-hidden="true">↗</span>
+            <h3>Payment lifecycle</h3><p>Explore created, pending, successful, and failed transactions with provider attempts and idempotency.</p>
+          </article>
+          <article class="landing-feature-card">
+            <span class="feature-index">02</span><span class="feature-icon feature-icon-gold" aria-hidden="true">⇄</span>
+            <h3>Settlement & matching</h3><p>Follow merchant batches from processing to payout confirmation and reconciliation.</p>
+          </article>
+          <article class="landing-feature-card">
+            <span class="feature-index">03</span><span class="feature-icon feature-icon-blue" aria-hidden="true">≋</span>
+            <h3>Balanced ledger</h3><p>Review debit and credit totals backed by double-entry postings for completed financial activity.</p>
+          </article>
+          <article class="landing-feature-card">
+            <span class="feature-index">04</span><span class="feature-icon feature-icon-rust" aria-hidden="true">⌁</span>
+            <h3>Analytics-only fraud</h3><p>Inspect synthetic feature-based predictions without connecting them to payment authorization.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="how-it-works" class="landing-workflow">
+        <div class="landing-section-heading">
+          <p class="landing-eyebrow">A CLEAR AUDIT TRAIL</p>
+          <h2>One transaction. A complete story.</h2>
+        </div>
+        <ol class="workflow-steps">
+          <li><span>1</span><strong>Initiate</strong><small>Validate the request and prevent duplicate submissions.</small></li>
+          <li><span>2</span><strong>Process</strong><small>Simulate provider outcomes and record payment attempts.</small></li>
+          <li><span>3</span><strong>Post</strong><small>Write balanced ledger entries and reliable outbox events.</small></li>
+          <li><span>4</span><strong>Reconcile</strong><small>Compare settlement totals and surface any exceptions.</small></li>
+        </ol>
+      </section>
+
+      <section class="landing-cta">
+        <div><p class="landing-eyebrow">READY TO EXPLORE?</p><h2>Step into the operations workspace.</h2><p>Use the local demo account to explore the dashboard and synthetic history.</p></div>
+        <a class="landing-button landing-button-light" href="/checkout">Try the payment simulator <span aria-hidden="true">→</span></a>
+      </section>
+    </main>
+    <footer class="landing-footer">
+      <a class="landing-brand" href="/" aria-label="UPI Operations home">
+        <span class="landing-brand-mark" aria-hidden="true">U</span>
+        <span><strong>UPI Operations</strong><small>LOCAL DEMONSTRATION</small></span>
+      </a>
+      <p>Provider outcomes and historical activity are simulated. Fraud insights are synthetic and not decisioning signals.</p>
+      <span>© UPI Payment and Fraud Detection System</span>
+    </footer>
+  </body>
+</html>

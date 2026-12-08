@@ -6,8 +6,8 @@
     <meta name="theme-color" content="#101b2c">
     <meta name="dashboard-auth-enabled" content="true">
     <title>Payment analytics | UPI</title>
-    <link rel="stylesheet" href="/static/dashboard.css">
-    <script src="/static/dashboard.js" defer></script>
+    <link rel="stylesheet" href="/static/dashboard.css?v=3">
+    <script src="/static/dashboard.js?v=2" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -19,6 +19,7 @@
         </span>
       </a>
       <div class="topbar-actions">
+        <a class="dashboard-checkout-link" href="/checkout">Try payment</a>
         <span id="session-username" class="session-username" aria-live="polite">Verifying session</span>
         <button id="sign-out-button" class="sign-out-button" type="button">Sign out</button>
       </div>
@@ -29,6 +30,7 @@
         <p class="sidebar-label">WORKSPACE</p>
         <nav class="sidebar-nav">
           <a href="#overview">Overview</a>
+          <a href="#monthly-activity">Monthly activity</a>
           <a href="#payments-panel">Payments</a>
           <a href="#refunds-panel">Refunds</a>
           <a href="#settlements-panel">Settlements</a>
@@ -68,6 +70,20 @@
         </form>
       </section>
 
+      <section class="dashboard-tools" aria-label="Dashboard actions">
+        <div class="range-presets" aria-label="Quick date ranges">
+          <span>QUICK RANGE</span>
+          <button type="button" data-range-days="7">7 days</button>
+          <button type="button" data-range-days="30">30 days</button>
+          <button type="button" data-range-months="6">6 months</button>
+          <button type="button" data-range-days="all">All time</button>
+        </div>
+        <span id="live-refresh-status" class="live-refresh-label"><i></i> Updates every 15 seconds</span>
+        <button id="export-report" class="button button-secondary" type="button">
+          <span aria-hidden="true">↓</span> Export report
+        </button>
+      </section>
+
       <p id="dashboard-status" class="status-banner" role="status" aria-live="polite">
         Loading analytics…
       </p>
@@ -79,6 +95,20 @@
       </section>
 
       <div id="dashboard-content" class="dashboard-grid" hidden>
+        <section id="monthly-activity" class="panel monthly-panel" aria-labelledby="monthly-title">
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">TREND · LAST SIX MONTHS</p>
+              <h2 id="monthly-title">Monthly payment volume</h2>
+            </div>
+            <span class="panel-icon panel-icon-blue" aria-hidden="true">▥</span>
+          </div>
+          <p id="monthly-volume-status" class="monthly-volume-status" role="status" aria-live="polite">
+            Loading monthly payment history…
+          </p>
+          <div id="monthly-volume-chart" class="monthly-volume-chart" role="img" aria-label="Monthly payment volume for the last six months"></div>
+        </section>
+
         <section id="payments-panel" class="panel panel-payments" aria-labelledby="payments-title">
           <div class="panel-heading">
             <div>

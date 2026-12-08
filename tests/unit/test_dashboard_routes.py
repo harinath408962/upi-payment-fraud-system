@@ -1,6 +1,7 @@
 import asyncio
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -106,18 +107,83 @@ def test_signin_route_is_available_without_a_session():
     assert b'id="signin-password"' in body
     assert b'id="toggle-password"' in body
     assert b'id="signin-button"' in body
-    assert b'href="/static/dashboard.css"' in body
-    assert b'src="/static/signin.js"' in body
+    assert b'href="/static/dashboard.css?v=3"' in body
+    assert b'src="/static/signin.js?v=2"' in body
 
 
-def test_browser_root_redirects_to_signin_while_api_root_remains_json():
-    browser_response, _ = _get("/", headers=[(b"accept", b"text/html")])
+def test_browser_root_serves_landing_page_while_api_root_remains_json():
+    browser_response, browser_body = _get(
+        "/",
+        headers=[(b"accept", b"text/html")],
+    )
     api_response, api_body = _get("/")
 
-    assert browser_response["status"] == 303
-    assert dict(browser_response["headers"])[b"location"] == b"/signin"
+    assert browser_response["status"] == 200
+    assert b"Every payment." in browser_body
+    assert b'href="/signin"' in browser_body
     assert api_response["status"] == 200
     assert b'"status":"running"' in api_body
+
+
+def test_landing_page_is_available_from_root_in_demo_mode(monkeypatch):
+    monkeypatch.setattr(settings, "DASHBOARD_AUTH_ENABLED", False)
+
+    response, body = _get("/", headers=[(b"accept", b"text/html")])
+
+    assert response["status"] == 200
+    assert b"Payment control room" in body
+    assert b"synthetic data" in body.lower()
+
+
+def test_checkout_page_is_available_only_in_debug_mode(monkeypatch):
+    monkeypatch.setattr(settings, "DEBUG", True)
+
+    response, body = _get("/checkout")
+
+    assert response["status"] == 200
+    assert b"NO MONEY MOVES" in body
+    assert b'id="checkout-form"' in body
+    assert b'src="/static/checkout.js?v=1"' in body
+    assert b"Do not enter real payment credentials" in body
+
+    monkeypatch.setattr(settings, "DEBUG", False)
+    disabled_response, _disabled_body = _get("/checkout")
+    assert disabled_response["status"] == 404
+
+
+def test_demo_checkout_options_return_active_merchants_and_methods(monkeypatch):
+    monkeypatch.setattr(settings, "DEBUG", True)
+    merchant = SimpleNamespace(merchant_id=7, merchant_name="Demo Store")
+    customer = SimpleNamespace(customer_id=8, customer_name="Demo Payer")
+    payment_method = SimpleNamespace(
+        payment_method_id=9,
+        method_type="UPI",
+        display_identifier="demo@upi",
+    )
+    merchant_result = Mock()
+    merchant_result.scalars.return_value.all.return_value = [merchant]
+    customer_method_result = Mock()
+    customer_method_result.all.return_value = [(customer, payment_method)]
+    db = Mock()
+    db.execute.side_effect = [merchant_result, customer_method_result]
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+
+    response, body = _get("/payments/demo/options")
+
+    assert response["status"] == 200
+    assert b'"merchant_id":7' in body
+    assert b'"customer_id":8' in body
+    assert b'"payment_method_id":9' in body
+    assert b'"display_identifier":"demo@upi"' in body
+
+
+def test_demo_checkout_options_are_disabled_outside_debug_mode(monkeypatch):
+    monkeypatch.setattr(settings, "DEBUG", False)
+
+    response, body = _get("/payments/demo/options")
+
+    assert response["status"] == 404
+    assert b"local payment simulator is disabled" in body
 
 
 def test_dashboard_route_redirects_without_a_session():
@@ -127,20 +193,14 @@ def test_dashboard_route_redirects_without_a_session():
     assert dict(response["headers"])[b"location"] == b"/signin?next=%2Fdashboard"
 
 
-def test_demo_mode_serves_dashboard_directly_from_root_and_dashboard(monkeypatch):
+def test_demo_mode_serves_dashboard_directly_from_dashboard(monkeypatch):
     monkeypatch.setattr(settings, "DASHBOARD_AUTH_ENABLED", False)
 
-    root_response, root_body = _get(
-        "/",
-        headers=[(b"accept", b"text/html")],
-    )
     dashboard_response, dashboard_body = _get("/dashboard")
 
-    assert root_response["status"] == 200
     assert dashboard_response["status"] == 200
-    for body in (root_body, dashboard_body):
-        assert b'<meta name="dashboard-auth-enabled" content="false">' in body
-        assert b'title>Payment analytics' in body
+    assert b'<meta name="dashboard-auth-enabled" content="false">' in dashboard_body
+    assert b'title>Payment analytics' in dashboard_body
 
 
 def test_demo_mode_signin_route_sends_operator_to_dashboard(monkeypatch):
@@ -261,8 +321,8 @@ def test_dashboard_route_is_available_and_references_assets(
 
     assert response["status"] == 200
     assert b'title>Payment analytics' in body
-    assert b'href="/static/dashboard.css"' in body
-    assert b'src="/static/dashboard.js"' in body
+    assert b'href="/static/dashboard.css?v=3"' in body
+    assert b'src="/static/dashboard.js?v=2"' in body
     assert b'id="sign-out-button"' in body
 
 
@@ -281,6 +341,7 @@ def test_dashboard_has_navigation_for_all_analytics_sections(
         assert b'id="' + chart_id + b'"' in body
     for section_id in (
         b"overview",
+        b"monthly-activity",
         b"payments-panel",
         b"refunds-panel",
         b"settlements-panel",
@@ -296,6 +357,9 @@ def test_static_mount_serves_dashboard_assets():
         ("/static/dashboard.css", b"text/css", b".dashboard-grid"),
         ("/static/dashboard.js", b"text/javascript", b"/analytics/overview"),
         ("/static/signin.js", b"text/javascript", b"/auth/login"),
+        ("/static/landing.html", b"text/html", b"Every payment."),
+        ("/static/checkout.html", b"text/html", b"NO MONEY MOVES"),
+        ("/static/checkout.js", b"text/javascript", b"Idempotency-Key"),
     ):
         response, body = _get(path)
         headers = dict(response["headers"])
@@ -310,6 +374,9 @@ def test_dashboard_assets_exist_under_static_directory():
     assert (_STATIC_DIRECTORY / "dashboard.js").is_file()
     assert (_STATIC_DIRECTORY / "signin.html").is_file()
     assert (_STATIC_DIRECTORY / "signin.js").is_file()
+    assert (_STATIC_DIRECTORY / "landing.html").is_file()
+    assert (_STATIC_DIRECTORY / "checkout.html").is_file()
+    assert (_STATIC_DIRECTORY / "checkout.js").is_file()
 
 
 def test_dashboard_includes_ml_fraud_insights_section_and_disclaimer(
@@ -358,3 +425,16 @@ def test_dashboard_js_skips_session_redirect_in_demo_mode():
     assert b'meta[name="dashboard-auth-enabled"]' in body
     assert b'if (!dashboardAuthEnabled)' in body
     assert b'loadAnalytics();' in body
+
+
+def test_dashboard_exposes_range_presets_monthly_chart_and_csv_export(
+    authenticated_dashboard_headers,
+):
+    response, body = _get("/dashboard", authenticated_dashboard_headers)
+
+    assert response["status"] == 200
+    assert b'data-range-days="7"' in body
+    assert b'data-range-days="30"' in body
+    assert b'data-range-months="6"' in body
+    assert b'id="monthly-volume-chart"' in body
+    assert b'id="export-report"' in body

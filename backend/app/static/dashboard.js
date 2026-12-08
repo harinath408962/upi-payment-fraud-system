@@ -8,13 +8,25 @@ const dashboardContent = document.getElementById("dashboard-content");
 const applyButton = filterForm.querySelector('button[type="submit"]');
 const sessionUsername = document.getElementById("session-username");
 const signOutButton = document.getElementById("sign-out-button");
+const exportButton = document.getElementById("export-report");
+const monthlyVolumeChart = document.getElementById("monthly-volume-chart");
+const monthlyVolumeStatus = document.getElementById("monthly-volume-status");
+const liveRefreshStatus = document.getElementById("live-refresh-status");
 const dashboardAuthEnabled =
   document.querySelector('meta[name="dashboard-auth-enabled"]')?.content !== "false";
 let analyticsRequestId = 0;
+let currentAnalyticsData = null;
 
 function setStatus(message, state = "") {
   statusBanner.textContent = message;
   statusBanner.className = `status-banner${state ? ` is-${state}` : ""}`;
+}
+
+function setRefreshStatus(message, state = "") {
+  liveRefreshStatus.className = `live-refresh-label${state ? ` is-${state}` : ""}`;
+  const indicator = document.createElement("i");
+  indicator.setAttribute("aria-hidden", "true");
+  liveRefreshStatus.replaceChildren(indicator, document.createTextNode(message));
 }
 
 function clearList(element) {
@@ -246,6 +258,194 @@ function renderAnalytics(data) {
   renderLedger(data.ledger);
 }
 
+function toLocalIsoDate(value) {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function subtractMonthsClamped(value, months) {
+  const targetMonth = value.getMonth() - months;
+  const firstOfTargetMonth = new Date(value.getFullYear(), targetMonth, 1);
+  const lastDay = new Date(
+    firstOfTargetMonth.getFullYear(),
+    firstOfTargetMonth.getMonth() + 1,
+    0,
+  ).getDate();
+  return new Date(
+    firstOfTargetMonth.getFullYear(),
+    firstOfTargetMonth.getMonth(),
+    Math.min(value.getDate(), lastDay),
+  );
+}
+
+function renderMonthlyVolume(months) {
+  monthlyVolumeChart.replaceChildren();
+  const maximum = Math.max(
+    0,
+    ...months.map((month) =>
+      Object.values(month.amounts).reduce(
+        (total, amount) => total + Number(amount || 0),
+        0,
+      ),
+    ),
+  );
+  if (maximum === 0) {
+    monthlyVolumeStatus.textContent = "No payment activity in the last six months.";
+    return;
+  }
+
+  for (const month of months) {
+    const total = Object.values(month.amounts).reduce(
+      (sum, amount) => sum + Number(amount || 0),
+      0,
+    );
+    const column = document.createElement("div");
+    const amount = document.createElement("span");
+    const track = document.createElement("div");
+    const bar = document.createElement("span");
+    const label = document.createElement("span");
+    column.className = "monthly-volume-column";
+    amount.className = "monthly-volume-amount";
+    track.className = "monthly-volume-track";
+    bar.className = "monthly-volume-bar";
+    label.className = "monthly-volume-label";
+    amount.textContent = formatCurrency("INR", total);
+    track.setAttribute("aria-hidden", "true");
+    bar.style.height = `${Math.max((total / maximum) * 100, total > 0 ? 3 : 0)}%`;
+    track.append(bar);
+    label.textContent = month.label;
+    column.title = `${month.label}: ${formatCurrency("INR", total)}`;
+    column.append(amount, track, label);
+    monthlyVolumeChart.append(column);
+  }
+  monthlyVolumeChart.setAttribute(
+    "aria-label",
+    months
+      .map((month) => {
+        const total = Object.values(month.amounts).reduce(
+          (sum, amount) => sum + Number(amount || 0),
+          0,
+        );
+        return `${month.label}: ${formatCurrency("INR", total)}`;
+      })
+      .join("; "),
+  );
+  monthlyVolumeStatus.textContent = "Successful and unsuccessful payment volume by month.";
+}
+
+async function loadMonthlyVolume() {
+  const today = new Date();
+  const firstMonth = new Date(today.getFullYear(), today.getMonth() - 5, 1);
+  const windows = [];
+  for (let offset = 0; offset < 6; offset += 1) {
+    const monthStart = new Date(
+      firstMonth.getFullYear(),
+      firstMonth.getMonth() + offset,
+      1,
+    );
+    const monthEnd = new Date(
+      monthStart.getFullYear(),
+      monthStart.getMonth() + 1,
+      0,
+    );
+    const startDate = toLocalIsoDate(monthStart);
+    const endDate = toLocalIsoDate(monthEnd);
+    const label = monthStart.toLocaleDateString(undefined, {
+      month: "short",
+      year: "2-digit",
+    });
+    windows.push({ startDate, endDate, label });
+  }
+
+  monthlyVolumeStatus.textContent = "Loading monthly payment history…";
+  try {
+    const months = await Promise.all(
+      windows.map(async (window) => {
+        const params = new URLSearchParams({
+          start_date: window.startDate,
+          end_date: window.endDate,
+        });
+        const response = await fetch(`/analytics/payments?${params}`, {
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+        });
+        let payload;
+        try {
+          payload = await response.json();
+        } catch {
+          throw new Error(`Monthly analytics failed (HTTP ${response.status}).`);
+        }
+        if (!response.ok) {
+          throw new Error(errorMessageFromResponse(payload, response.status));
+        }
+        return {
+          ...window,
+          amounts: payload.total_amount_by_currency ?? {},
+        };
+      }),
+    );
+    renderMonthlyVolume(months);
+  } catch (error) {
+    monthlyVolumeStatus.textContent =
+      error instanceof Error
+        ? `Monthly trend unavailable: ${error.message}`
+        : "Monthly trend unavailable.";
+  }
+}
+
+function csvCell(value) {
+  return `"${String(value ?? "").replaceAll('"', '""')}"`;
+}
+
+function downloadReport() {
+  if (!currentAnalyticsData) {
+    setStatus("Load analytics before exporting a report.", "error");
+    return;
+  }
+
+  const rows = [["Section", "Metric", "Currency", "Value"]];
+  const addAmounts = (section, metric, amounts) => {
+    for (const [currency, value] of Object.entries(amounts ?? {})) {
+      rows.push([section, metric, currency, value]);
+    }
+  };
+  const addStatuses = (section, statuses) => {
+    for (const [status, count] of Object.entries(statuses ?? {})) {
+      rows.push([section, status, "", count]);
+    }
+  };
+  const data = currentAnalyticsData;
+  rows.push(["Payments", "Total transactions", "", data.payments.total_count]);
+  rows.push(["Payments", "Success rate", "", data.payments.success_rate]);
+  addAmounts("Payments", "Total amount", data.payments.total_amount_by_currency);
+  addStatuses("Payments", data.payments.counts_by_status);
+  rows.push(["Refunds", "Total refunds", "", data.refunds.total_count]);
+  addAmounts("Refunds", "Total amount", data.refunds.total_amount_by_currency);
+  addStatuses("Refunds", data.refunds.counts_by_status);
+  rows.push(["Settlements", "Total batches", "", data.settlements.total_count]);
+  addAmounts("Settlements", "Gross amount", data.settlements.gross_amount_by_currency);
+  addAmounts("Settlements", "Net amount", data.settlements.net_amount_by_currency);
+  addStatuses("Settlements", data.settlements.counts_by_status);
+  rows.push(["Reconciliation", "Matched runs", "", data.reconciliation.matched_runs]);
+  rows.push(["Reconciliation", "Mismatched runs", "", data.reconciliation.mismatched_runs]);
+  rows.push(["Reconciliation", "Open exceptions", "", data.reconciliation.open_exceptions]);
+  for (const [currency, totals] of Object.entries(data.ledger ?? {})) {
+    rows.push(["Ledger", "Debits", currency, totals.debit_total]);
+    rows.push(["Ledger", "Credits", currency, totals.credit_total]);
+  }
+
+  const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  const objectUrl = URL.createObjectURL(blob);
+  link.href = objectUrl;
+  link.download = `upi-operations-${toLocalIsoDate(new Date())}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+}
+
 function errorMessageFromResponse(payload, status) {
   if (typeof payload?.detail === "string" && payload.detail.trim()) {
     return payload.detail;
@@ -253,11 +453,16 @@ function errorMessageFromResponse(payload, status) {
   return `Analytics request failed (HTTP ${status}).`;
 }
 
-async function loadAnalytics() {
+async function loadAnalytics({ silent = false } = {}) {
   const requestId = ++analyticsRequestId;
+  if (!silent) currentAnalyticsData = null;
   const startDate = startDateInput.value;
   const endDate = endDateInput.value;
   if (startDate && endDate && startDate > endDate) {
+    if (silent) {
+      setRefreshStatus("Refresh skipped: invalid date range", "error");
+      return;
+    }
     applyButton.disabled = false;
     resetButton.disabled = false;
     emptyState.hidden = true;
@@ -272,11 +477,13 @@ async function loadAnalytics() {
   const query = params.toString();
   const url = `/analytics/overview${query ? `?${query}` : ""}`;
 
-  applyButton.disabled = true;
-  resetButton.disabled = true;
-  dashboardContent.hidden = true;
-  emptyState.hidden = true;
-  setStatus("Loading analytics…");
+  if (!silent) {
+    applyButton.disabled = true;
+    resetButton.disabled = true;
+    dashboardContent.hidden = true;
+    emptyState.hidden = true;
+    setStatus("Loading analytics…");
+  }
 
   try {
     const response = await fetch(url, {
@@ -284,6 +491,10 @@ async function loadAnalytics() {
       cache: "no-store",
     });
     if (requestId !== analyticsRequestId) return;
+    if (silent && response.status === 401) {
+      window.location.replace("/signin?next=%2Fdashboard");
+      return;
+    }
     let data;
     try {
       data = await response.json();
@@ -298,21 +509,43 @@ async function loadAnalytics() {
     renderAnalytics(data);
     if (hasAnalytics(data)) {
       dashboardContent.hidden = false;
-      setStatus("Analytics loaded.", "success");
+      currentAnalyticsData = data;
+      if (silent) {
+        setRefreshStatus(`Updated ${new Date().toLocaleTimeString()}`);
+      } else {
+        setStatus("Analytics loaded.", "success");
+        loadMonthlyVolume();
+      }
     } else {
-      emptyState.hidden = false;
-      setStatus("");
+      currentAnalyticsData = data;
+      if (silent) {
+        dashboardContent.hidden = true;
+        emptyState.hidden = false;
+        setRefreshStatus(`Updated ${new Date().toLocaleTimeString()}`);
+      } else {
+        emptyState.hidden = false;
+        setStatus("");
+      }
     }
   } catch (error) {
     if (requestId !== analyticsRequestId) return;
-    emptyState.hidden = true;
-    dashboardContent.hidden = true;
-    setStatus(
-      error instanceof Error ? error.message : "Unable to load analytics.",
-      "error",
-    );
+    if (silent) {
+      setRefreshStatus(
+        error instanceof Error
+          ? `Refresh failed: ${error.message}`
+          : "Analytics refresh failed.",
+        "error",
+      );
+    } else {
+      emptyState.hidden = true;
+      dashboardContent.hidden = true;
+      setStatus(
+        error instanceof Error ? error.message : "Unable to load analytics.",
+        "error",
+      );
+    }
   } finally {
-    if (requestId === analyticsRequestId) {
+    if (!silent && requestId === analyticsRequestId) {
       applyButton.disabled = false;
       resetButton.disabled = false;
     }
@@ -330,12 +563,43 @@ resetButton.addEventListener("click", () => {
   loadAnalytics();
 });
 
+document.querySelectorAll("[data-range-days], [data-range-months]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const days = button.dataset.rangeDays;
+    if (days === "all") {
+      startDateInput.value = "";
+      endDateInput.value = "";
+    } else {
+      const today = new Date();
+      const start = button.dataset.rangeMonths
+        ? subtractMonthsClamped(today, Number(button.dataset.rangeMonths))
+        : new Date(today.getFullYear(), today.getMonth(), today.getDate() - Number(days) + 1);
+      startDateInput.value = toLocalIsoDate(start);
+      endDateInput.value = toLocalIsoDate(today);
+    }
+    loadAnalytics();
+  });
+});
+
+exportButton.addEventListener("click", downloadReport);
+
+let analyticsRefreshTimer = null;
+function startAnalyticsPolling() {
+  if (analyticsRefreshTimer !== null) return;
+  analyticsRefreshTimer = window.setInterval(() => {
+    if (document.visibilityState === "visible") {
+      loadAnalytics({ silent: true });
+    }
+  }, 15000);
+}
+
 async function initializeDashboard() {
   if (!dashboardAuthEnabled) {
     sessionUsername.textContent = "Local demo mode";
     signOutButton.hidden = true;
     setStatus("Loading payment analytics…", "loading");
     loadAnalytics();
+    startAnalyticsPolling();
     return;
   }
 
@@ -360,6 +624,7 @@ async function initializeDashboard() {
     }
     sessionUsername.textContent = session.username;
     loadAnalytics();
+    startAnalyticsPolling();
   } catch (error) {
     setStatus(
       error instanceof Error ? error.message : "Unable to verify your session.",

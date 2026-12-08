@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from app.core.config import settings
@@ -14,6 +14,26 @@ _DASHBOARD_FILE = (
 _SIGNIN_FILE = (
     Path(__file__).resolve().parents[2] / "static" / "signin.html"
 )
+_LANDING_FILE = (
+    Path(__file__).resolve().parents[2] / "static" / "landing.html"
+)
+_CHECKOUT_FILE = (
+    Path(__file__).resolve().parents[2] / "static" / "checkout.html"
+)
+
+
+def landing_page():
+    return FileResponse(_LANDING_FILE, media_type="text/html")
+
+
+@router.get("/checkout", include_in_schema=False)
+def get_demo_checkout_page():
+    if not settings.DEBUG:
+        raise HTTPException(
+            status_code=404,
+            detail="The local payment simulator is disabled",
+        )
+    return FileResponse(_CHECKOUT_FILE, media_type="text/html")
 
 
 @router.get("/signin", include_in_schema=False)

@@ -4,13 +4,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.db.mongo import initialize_mongodb
 from app.api.routes.analytics import router as analytics_router
 from app.api.routes.auth import router as auth_router
-from app.api.routes.dashboard import dashboard_page, router as dashboard_router
+from app.api.routes.dashboard import (
+    landing_page,
+    router as dashboard_router,
+)
 from app.api.routes.refunds import router as refunds_router
 from app.core.config import settings
 from app.api.routes.health import router as health_router
@@ -59,9 +61,7 @@ app.mount(
 @app.get("/")
 def root(request: Request):
     if "text/html" in request.headers.get("accept", ""):
-        if not settings.DASHBOARD_AUTH_ENABLED:
-            return dashboard_page()
-        return RedirectResponse(url="/signin", status_code=303)
+        return landing_page()
     return {
         "message": "UPI Payment and Fraud Detection API",
         "status": "running",
