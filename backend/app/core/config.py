@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "UPI Payment and Fraud Detection System"
     DATABASE_URL: str
     FRAUD_MODEL_ARTIFACT_DIR: Path = Path("artifacts") / "fraud_models"
+    ULB_FRAUD_DATASET_PATH: Path = Path("data") / "ulb" / "creditcard.csv"
 
     # Controls development-only API endpoints.
     DEBUG: bool = False
