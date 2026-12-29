@@ -15,6 +15,12 @@ from app.services.analytics_service import (
     AnalyticsCurrencyError,
     get_role3_analytics,
 )
+from app.services.dashboard_analytics_service import (
+    get_dashboard_analytics,
+    get_fraud_risk_summary,
+    get_paginated_records,
+    list_available_fraud_models,
+)
 from app.services.fraud_feature_service import (
     FraudFeatureError,
     get_transaction_fraud_features,
@@ -28,6 +34,7 @@ from app.services.fraud_prediction_service import (
     FraudPredictionFeatureError,
     predict_transaction_fraud,
 )
+from app.services.fraud_risk_service import calculate_transaction_fraud_risk
 
 
 def require_dashboard_access(request: Request) -> None:
@@ -247,6 +254,120 @@ def get_fraud_demonstration_prediction(
             detail="Fraud demonstration model artifact is unavailable or invalid",
         ) from error
     except (FraudFeatureError, FraudPredictionFeatureError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Fraud features are incompatible: {error}",
+        ) from error
+
+
+@router.get("/dashboard")
+def get_dashboard_analytics_endpoint(
+    status: str | None = Query(
+        default=None,
+        description="Optional payment status filter (CREATED, PENDING, SUCCESS, FAILED, CANCELLED).",
+    ),
+    merchant_id: int | None = Query(
+        default=None,
+        gt=0,
+        description="Optional merchant identifier filter.",
+    ),
+    granularity: str = Query(
+        default="day",
+        pattern="^(day|week|month)$",
+        description="Time-series bucket granularity.",
+    ),
+    db: Session = Depends(get_db),
+    date_range: DateRange = Depends(_get_date_range),
+):
+    return get_dashboard_analytics(
+        db,
+        start_at=date_range[0],
+        end_at=date_range[1],
+        status=status,
+        merchant_id=merchant_id,
+        granularity=granularity,
+    )
+
+
+@router.get("/records")
+def get_records_endpoint(
+    entity: str = Query(
+        default="payments",
+        pattern="^(payments|refunds|settlements|reconciliation_exceptions|ledger_transactions|outbox_events|webhook_receipts)$",
+    ),
+    status: str | None = Query(default=None),
+    merchant_id: int | None = Query(default=None, gt=0),
+    search: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=15, ge=1, le=100),
+    db: Session = Depends(get_db),
+    date_range: DateRange = Depends(_get_date_range),
+):
+    try:
+        return get_paginated_records(
+            db,
+            entity=entity,
+            start_at=date_range[0],
+            end_at=date_range[1],
+            status=status,
+            merchant_id=merchant_id,
+            search=search,
+            page=page,
+            page_size=page_size,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get("/fraud/models")
+def get_available_fraud_models_endpoint():
+    return {"models": list_available_fraud_models()}
+
+
+@router.get("/fraud/summary")
+def get_fraud_summary_endpoint(
+    status: str | None = Query(default=None),
+    merchant_id: int | None = Query(default=None, gt=0),
+    sample_size: int = Query(default=30, ge=1, le=50),
+    include_ml: bool = Query(default=False),
+    model_version: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    date_range: DateRange = Depends(_get_date_range),
+):
+    return get_fraud_risk_summary(
+        db,
+        start_at=date_range[0],
+        end_at=date_range[1],
+        status=status,
+        merchant_id=merchant_id,
+        sample_size=sample_size,
+        include_ml=include_ml,
+        model_version=model_version,
+    )
+
+
+@router.get("/fraud/risk/{transaction_id}")
+def get_transaction_fraud_risk_endpoint(
+    transaction_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+):
+    payment = db.execute(
+        select(PaymentTransaction).where(
+            PaymentTransaction.transaction_id == transaction_id
+        )
+    ).scalar_one_or_none()
+    if payment is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Payment transaction not found",
+        )
+    try:
+        return calculate_transaction_fraud_risk(
+            db,
+            transaction_id,
+            payment.created_at,
+        )
+    except FraudFeatureError as error:
         raise HTTPException(
             status_code=422,
             detail=f"Fraud features are incompatible: {error}",
